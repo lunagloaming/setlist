@@ -1,16 +1,18 @@
 import { Component, inject } from '@angular/core';
 import { PlaybackState } from './services/playback-state';
+import { ToastHost } from './components/toast-host';
 import { PlayerBar } from './components/player-bar';
 import { PlaylistView } from './components/playlist-view';
 import { Sidebar } from './components/sidebar';
 
 @Component({
   selector: 'app-root',
-  imports: [Sidebar, PlaylistView, PlayerBar],
+  imports: [Sidebar, PlaylistView, PlayerBar, ToastHost],
   template: `
     <app-sidebar />
     <app-playlist-view />
     <app-player-bar class="player" />
+    <app-toast-host />
   `,
   styleUrl: './app.scss',
   host: { '(document:keydown)': 'onKey($event)' },

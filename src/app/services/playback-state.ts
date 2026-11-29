@@ -2,6 +2,7 @@ import { computed, effect, inject, Injectable, signal, untracked } from '@angula
 import { PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
 import { MusicLibrary } from './music-library';
+import { SpotifyPlayer } from './spotify-player';
 
 const SESSION_KEY = 'setlist.session';
 
@@ -47,6 +48,7 @@ function loadSession(): Session {
 @Injectable({ providedIn: 'root' })
 export class PlaybackState {
   private readonly library = inject(MusicLibrary);
+  private readonly engine = inject(SpotifyPlayer);
 
   readonly selectedId = signal<string | null>(null);
   readonly selected = signal<PlaylistDetail | null>(null);
@@ -66,14 +68,31 @@ export class PlaybackState {
 
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticks = 0;
+  private unloading = false;
   private queueSource: string | undefined;
 
   private session = loadSession();
 
   constructor() {
+    this.engine.listen(
+      s => {
+        if (this.unloading) return;
+        // Ignore reports about a track we've since moved off.
+        if (s.trackId !== this.current()?.id) return;
+        this.position.set(Math.floor(s.positionMs / 1000));
+        if (this.isPlaying() === s.paused) this.setPlaying(!s.paused);
+      },
+      () => this.finished(),
+    );
     this.restorePlayback();
     // Capture the exact position when the page goes away (refresh, close, tab switch).
-    addEventListener('pagehide', () => this.savePlayback());
+    // Once the page is going away, take the final snapshot and then stop saving: the player
+    // reports "paused" as it is torn down, which would otherwise overwrite "playing".
+    addEventListener('pagehide', () => {
+      this.savePlayback();
+      this.unloading = true;
+    });
+    addEventListener('pageshow', () => { this.unloading = false; }); // restored from the back/forward cache
     addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.savePlayback(); });
 
     // Restore the last playlist once the library knows about it; failing that, the first favourite.
@@ -102,13 +121,15 @@ export class PlaybackState {
     const track = s.track;
     const elapsed = Date.now() - (s.savedAt ?? 0);
     const resume = s.playing === true && elapsed >= 0 && elapsed < RESUME_WINDOW;
+    console.debug('[setlist] restoring playback', { playing: s.playing, elapsedMs: elapsed, resume });
     // A playing track carries on from where it would have got to during the refresh.
     const position = (s.position ?? 0) + (resume ? Math.floor(elapsed / 1000) : 0);
     this.queue = [track];
     this.queueSource = s.queueSource;
     this.current.set(track);
     this.position.set(Math.max(0, Math.min(position, track.durationSec - (resume ? 1 : 0))));
-    if (resume) this.setPlaying(true);
+    // Playing resumes only once the player confirms it; if the browser blocks autoplay we stay paused.
+    if (resume) void this.engine.play(track.id, this.position() * 1000).catch(() => {});
   }
 
   /** Once the library knows the playlist the queue came from, load it so next/previous work. */
@@ -135,6 +156,7 @@ export class PlaybackState {
   }
 
   private savePlayback(): void {
+    if (this.unloading) return;
     const cur = this.current();
     this.save(cur
       ? { track: cur, queueSource: this.queueSource, position: this.position(), playing: this.isPlaying(), savedAt: Date.now() }
@@ -174,6 +196,7 @@ export class PlaybackState {
     this.current.set(track);
     this.position.set(position);
     this.setPlaying(true);
+    this.engine.play(track.id, position * 1000).catch(() => this.setPlaying(false));
   }
 
   /** Clicking a track starts it a fifth of the way in. */
@@ -187,7 +210,29 @@ export class PlaybackState {
       if (first) this.play(first);
       return;
     }
-    this.setPlaying(!this.isPlaying());
+    if (this.isPlaying()) {
+      this.setPlaying(false);
+      void this.engine.pause();
+    } else {
+      this.resumePlayback();
+    }
+  }
+
+  /** Resume the current track, starting it on the player first if the player has not loaded it. */
+  private resumePlayback(): void {
+    const cur = this.current();
+    if (!cur) return;
+    this.setPlaying(true);
+    if (this.engine.isLoaded(cur.id)) void this.engine.resume();
+    else this.engine.play(cur.id, this.position() * 1000).catch(() => this.setPlaying(false));
+  }
+
+  /** A track finished on its own: on to the next, or stop at the end of the queue. */
+  private finished(): void {
+    const cur = this.current();
+    if (this.step(1) || !cur) return;
+    this.position.set(cur.durationSec);
+    this.setPlaying(false);
   }
 
   next(): void { this.step(1); }
@@ -196,6 +241,7 @@ export class PlaybackState {
   seek(sec: number): void {
     this.position.set(sec);
     this.savePlayback();
+    void this.engine.seek(sec * 1000);
   }
 
   /**
@@ -209,8 +255,9 @@ export class PlaybackState {
     const to = Math.round(this.position() + cur.durationSec * fraction);
     if (to < 0 || to >= cur.durationSec) return false;
     this.position.set(to);
+    void this.engine.seek(to * 1000);
     // Seeking a paused track also resumes it.
-    if (this.isPlaying()) this.savePlayback(); else this.setPlaying(true);
+    if (this.isPlaying()) this.savePlayback(); else this.resumePlayback();
     return true;
   }
 
@@ -232,16 +279,9 @@ export class PlaybackState {
       this.timer = setInterval(() => {
         const cur = this.current();
         if (!cur) return;
-        if (this.position() + 1 >= cur.durationSec) {
-          // Finished on its own: on to the next track, or stop at the end of the queue.
-          if (!this.step(1)) {
-            this.position.set(cur.durationSec);
-            this.setPlaying(false);
-          }
-        } else {
-          this.position.update(p => p + 1);
-          if (++this.ticks % SAVE_EVERY === 0) this.savePlayback();
-        }
+        // Between the player's reports, count seconds locally. The player tells us when a track ends.
+        this.position.update(p => Math.min(p + 1, cur.durationSec));
+        if (++this.ticks % SAVE_EVERY === 0) this.savePlayback();
       }, 1000);
     }
   }

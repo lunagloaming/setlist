@@ -12,6 +12,14 @@ interface StoredToken {
   refreshToken?: string;
   /** epoch ms */
   expiresAt: number;
+  /** Space-separated scopes the user granted; absent on tokens from before scopes were recorded. */
+  scope?: string;
+}
+
+/** Whether a stored token was granted everything we now ask for. */
+function hasAllScopes(t: StoredToken): boolean {
+  const granted = new Set((t.scope ?? '').split(' '));
+  return SPOTIFY_SCOPES.split(' ').every(s => granted.has(s));
 }
 
 function b64url(bytes: Uint8Array): string {
@@ -30,12 +38,13 @@ function load(): StoredToken | null {
   }
 }
 
-function save(r: { access_token: string; refresh_token?: string; expires_in: number }, previous?: StoredToken): void {
+function save(r: { access_token: string; refresh_token?: string; expires_in: number; scope?: string }, previous?: StoredToken): void {
   const token: StoredToken = {
     accessToken: r.access_token,
     // Refresh responses may omit a new refresh token; keep the old one.
     refreshToken: r.refresh_token ?? previous?.refreshToken,
     expiresAt: Date.now() + r.expires_in * 1000,
+    scope: r.scope ?? previous?.scope,
   };
   localStorage.setItem(TOKEN_KEY, JSON.stringify(token));
 }
@@ -131,6 +140,14 @@ export const SpotifyAuth = {
    */
   async ensure(): Promise<boolean> {
     if (await this.handleCallback()) return true;
+    // Signed in before we asked for playback permission: ask again.
+    const stored = load();
+    if (stored && !hasAllScopes(stored)) {
+      if (!navigator.onLine) throw new OfflineError();
+      this.clear();
+      await this.login();
+      return false;
+    }
     if (this.accessToken()) return true;
     const r = await this.refresh();
     if (r === 'ok') return true;

@@ -1,0 +1,28 @@
+import { Injectable, signal } from '@angular/core';
+
+export interface Toast {
+  id: number;
+  key: string;
+  text: string;
+}
+
+/** Short messages that dismiss themselves. */
+@Injectable({ providedIn: 'root' })
+export class Toasts {
+  readonly items = signal<Toast[]>([]);
+  private nextId = 1;
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** Show a message. A message with the same `key` replaces the earlier one instead of stacking. */
+  show(text: string, key = text, ms = 5000): void {
+    this.dismiss(key);
+    this.items.update(l => [...l, { id: this.nextId++, key, text }]);
+    this.timers.set(key, setTimeout(() => this.dismiss(key), ms));
+  }
+
+  dismiss(key: string): void {
+    clearTimeout(this.timers.get(key));
+    this.timers.delete(key);
+    this.items.update(l => (l.some(t => t.key === key) ? l.filter(t => t.key !== key) : l));
+  }
+}

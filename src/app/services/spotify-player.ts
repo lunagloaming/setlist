@@ -1,0 +1,224 @@
+import { inject, Injectable } from '@angular/core';
+import { SpotifyAuth } from '../auth/spotify-auth';
+import { API } from './spotify-playlists';
+import { Toasts } from './toasts';
+
+/** The parts of the Spotify Web Playback SDK we use. */
+interface SdkTrack { id: string | null; uri: string; linked_from?: { id: string | null } }
+interface SdkState {
+  paused: boolean;
+  /** ms */
+  position: number;
+  track_window: { current_track: SdkTrack; previous_tracks: SdkTrack[] };
+}
+interface SdkPlayer {
+  connect(): Promise<boolean>;
+  addListener(event: string, cb: (arg: any) => void): void;
+  pause(): Promise<void>;
+  resume(): Promise<void>;
+  seek(ms: number): Promise<void>;
+  activateElement(): Promise<void>;
+}
+declare global {
+  interface Window {
+    onSpotifyWebPlaybackSDKReady?: () => void;
+    Spotify?: { Player: new (opts: { name: string; getOAuthToken: (cb: (t: string) => void) => void; volume?: number }) => SdkPlayer };
+  }
+}
+
+const SDK_URL = 'https://sdk.scdn.co/spotify-player.js';
+const READY_TIMEOUT_MS = 15_000;
+/** After asking for a track to play, how long to wait for the player to report it actually playing. */
+const START_TIMEOUT_MS = 4_000;
+
+/** What the player reports about the track it has loaded. */
+export interface EngineState {
+  trackId: string;
+  positionMs: number;
+  paused: boolean;
+}
+
+/**
+ * Real audio through the Spotify Web Playback SDK (needs Premium and a browser with DRM support).
+ * Setlist shows up as a Spotify Connect device named "Setlist"; we start one track at a time on it
+ * and manage the queue ourselves.
+ */
+@Injectable({ providedIn: 'root' })
+export class SpotifyPlayer {
+  private readonly toasts = inject(Toasts);
+  private player: SdkPlayer | null = null;
+  private deviceId: string | null = null;
+  private transferred = false;
+  private readonly ready: Promise<string>;
+  /** The track the device has loaded (whatever its state), or null. */
+  private loadedId: string | null = null;
+  private last: EngineState | null = null;
+  private startWatch: { trackId: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  private onState: (s: EngineState) => void = () => {};
+  private onEnded: () => void = () => {};
+
+  constructor() {
+    this.ready = new Promise<string>((resolve, reject) => {
+      this.startSdk(resolve);
+      setTimeout(() => reject(new Error('The Spotify player did not start')), READY_TIMEOUT_MS);
+    });
+    this.ready.catch(err => this.fail(err));
+  }
+
+  /** `state`: every change the player reports for a track; `ended`: a track finished on its own. */
+  listen(state: (s: EngineState) => void, ended: () => void): void {
+    this.onState = state;
+    this.onEnded = ended;
+  }
+
+  isLoaded(trackId: string): boolean {
+    return this.loadedId === trackId;
+  }
+
+  /** Start a track. Call from a user gesture where possible (browsers gate audio on one). */
+  async play(trackId: string, positionMs: number): Promise<void> {
+    void this.player?.activateElement().catch(() => {}); // synchronous part of the click
+    if (trackId.startsWith('local:')) throw this.fail(new Error("Local files can't be played here"));
+    try {
+      const deviceId = await this.ready;
+      if (!this.transferred) {
+        await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
+        this.transferred = true;
+      }
+      const body = { uris: [`spotify:track:${trackId}`], position_ms: Math.max(0, Math.round(positionMs)) };
+      let res = await this.api('PUT', `/me/player/play?device_id=${deviceId}`, body);
+      if (res.status === 404) { // the device was not known to Spotify yet: transfer, then retry once
+        await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
+        res = await this.api('PUT', `/me/player/play?device_id=${deviceId}`, body);
+      }
+      if (!res.ok) throw new Error(await describe(res));
+      this.watchStart(trackId);
+    } catch (err) {
+      throw this.fail(err);
+    }
+  }
+
+  /**
+   * Browsers can silently refuse to start audio without a user gesture (the SDK does not always
+   * say so). If the track isn't reported playing shortly after we asked, tell the user.
+   */
+  private watchStart(trackId: string): void {
+    this.cancelStartWatch();
+    const timer = setTimeout(() => {
+      this.startWatch = null;
+      this.toasts.show("Playback didn't start (the browser may be blocking autoplay); press play to continue", 'autoplay');
+    }, START_TIMEOUT_MS);
+    this.startWatch = { trackId, timer };
+  }
+
+  private cancelStartWatch(): void {
+    if (this.startWatch) clearTimeout(this.startWatch.timer);
+    this.startWatch = null;
+  }
+
+  async pause(): Promise<void> {
+    this.cancelStartWatch();
+    await this.player?.pause().catch(err => this.fail(err));
+  }
+
+  async resume(): Promise<void> {
+    void this.player?.activateElement().catch(() => {});
+    if (this.loadedId) this.watchStart(this.loadedId);
+    await this.player?.resume().catch(err => this.fail(err));
+  }
+
+  async seek(ms: number): Promise<void> {
+    await this.player?.seek(Math.max(0, Math.round(ms))).catch(err => this.fail(err));
+  }
+
+  private fail(err: unknown): Error {
+    const e = err instanceof Error ? err : new Error(String(err));
+    this.toasts.show(e.message);
+    console.warn('Spotify player:', e.message);
+    return e;
+  }
+
+  private startSdk(ready: (deviceId: string) => void): void {
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      const player = new window.Spotify!.Player({
+        name: 'Setlist',
+        getOAuthToken: cb => void this.token().then(cb, () => cb('')),
+      });
+      this.player = player;
+      player.addListener('ready', ({ device_id }) => {
+        this.deviceId = device_id;
+        ready(device_id);
+      });
+      player.addListener('not_ready', () => { this.deviceId = null; this.transferred = false; });
+      player.addListener('player_state_changed', (s: SdkState | null) => this.handleState(s));
+      player.addListener('initialization_error', ({ message }) => this.fail(new Error(`Playback isn't supported in this browser (${message})`)));
+      player.addListener('authentication_error', ({ message }) => this.fail(new Error(`Spotify sign-in problem: ${message}`)));
+      player.addListener('account_error', () => this.fail(new Error('Spotify Premium is required for playback')));
+      player.addListener('playback_error', ({ message }) => this.fail(new Error(message)));
+      player.addListener('autoplay_failed', () => this.toasts.show('The browser blocked autoplay; press play to continue', 'autoplay'));
+      void player.connect();
+    };
+    const script = document.createElement('script');
+    script.src = SDK_URL;
+    script.async = true;
+    script.onerror = () => this.fail(new Error("Couldn't load the Spotify player"));
+    document.head.appendChild(script);
+  }
+
+  private handleState(s: SdkState | null): void {
+    if (!s) { // the device lost its playback (e.g. transferred away)
+      this.loadedId = null;
+      this.last = null;
+      this.cancelStartWatch();
+      return;
+    }
+    const cur = s.track_window.current_track;
+    const trackId = cur.linked_from?.id ?? cur.id;
+    if (!trackId) return;
+    this.loadedId = trackId;
+    const state: EngineState = { trackId, positionMs: s.position, paused: s.paused };
+    // A track that finishes on its own reports "paused at 0" with itself among the previous tracks.
+    const ended = !!this.last && !this.last.paused && s.paused && s.position === 0 &&
+      s.track_window.previous_tracks.some(t => (t.linked_from?.id ?? t.id) === trackId);
+    this.last = state;
+    if (!s.paused) {
+      this.toasts.dismiss('autoplay'); // playing now, so the warning is moot
+      if (this.startWatch?.trackId === trackId) this.cancelStartWatch();
+    }
+    if (ended) this.onEnded(); else this.onState(state);
+  }
+
+  private async token(): Promise<string> {
+    let t = SpotifyAuth.accessToken();
+    if (!t) {
+      await SpotifyAuth.refresh();
+      t = SpotifyAuth.accessToken();
+    }
+    if (!t) throw new Error('Not signed in to Spotify');
+    return t;
+  }
+
+  private async api(method: string, path: string, body?: unknown): Promise<Response> {
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(API + path, {
+        method,
+        headers: { Authorization: `Bearer ${await this.token()}`, 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (res.status === 401 && attempt === 0) {
+        await SpotifyAuth.refresh();
+        continue;
+      }
+      return res;
+    }
+  }
+}
+
+async function describe(res: Response): Promise<string> {
+  try {
+    const j = await res.json();
+    if (j?.error?.reason === 'PREMIUM_REQUIRED') return 'Spotify Premium is required for playback';
+    if (j?.error?.message) return `Spotify: ${j.error.message}`;
+  } catch { /* no body */ }
+  return `Spotify API ${res.status}`;
+}
