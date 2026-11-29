@@ -16,8 +16,26 @@ interface Action {
   targetPos?: number;
 }
 
+const UNDO_KEY = 'setlist.undo';
+/** How many copies/moves can be undone, including after a page reload. */
+export const UNDO_DEPTH = 7;
+
+/** Undo history saved by an earlier page load; anything malformed is ignored. */
+function loadUndo(): Action[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(UNDO_KEY) ?? '[]');
+    if (!Array.isArray(v)) return [];
+    return v
+      .filter(a => a && (a.kind === 'copy' || a.kind === 'move') && a.track?.id && typeof a.targetId === 'string')
+      .slice(-UNDO_DEPTH);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Copy/move the playing track into a favourite playlist (number keys), and undo (Ctrl+Z).
+ * The last UNDO_DEPTH actions are kept in localStorage so they can still be undone after a reload.
  * Always the end of the target; always add before remove so a failure can never lose a track.
  * Operations run one at a time, in the order requested.
  */
@@ -26,7 +44,7 @@ export class TrackActions {
   private readonly library = inject(MusicLibrary);
   private readonly state = inject(PlaybackState);
   private readonly toasts = inject(Toasts);
-  private readonly undoStack: Action[] = [];
+  private readonly undoStack: Action[] = loadUndo();
   private chain: Promise<void> = Promise.resolve();
 
   /** Favourite number `n` (1-based, as on its badge): copy (shift) or move the playing track there. */
@@ -36,6 +54,19 @@ export class TrackActions {
 
   undo(): void {
     this.enqueue(() => this.doUndo());
+  }
+
+  /** Record a finished action (dropping the oldest beyond the depth limit) and persist the history. */
+  private pushUndo(a: Action): void {
+    this.undoStack.push(a);
+    if (this.undoStack.length > UNDO_DEPTH) this.undoStack.splice(0, this.undoStack.length - UNDO_DEPTH);
+    this.saveUndo();
+  }
+
+  private saveUndo(): void {
+    try {
+      localStorage.setItem(UNDO_KEY, JSON.stringify(this.undoStack));
+    } catch { /* storage full or disabled: undo just won't survive a reload */ }
   }
 
   private enqueue(job: () => Promise<void>): void {
@@ -73,7 +104,7 @@ export class TrackActions {
     if (copy) {
       if (alreadyThere) return void this.toasts.show(`Already in ${targetName}`, 'edit');
       const targetPos = await this.library.appendTrack(target.id, track);
-      this.undoStack.push({ kind: 'copy', track, targetId: target.id, targetPos });
+      this.pushUndo({ kind: 'copy', track, targetId: target.id, targetPos });
       await this.refresh(target.id);
       return void this.toasts.show(`Copied to ${targetName}`, 'edit');
     }
@@ -90,13 +121,14 @@ export class TrackActions {
       await this.refresh(source, target.id);
       throw err;
     }
-    this.undoStack.push({ kind: 'move', track, sourceId: source, sourcePos, targetId: target.id, targetPos });
+    this.pushUndo({ kind: 'move', track, sourceId: source, sourcePos, targetId: target.id, targetPos });
     await this.refresh(source, target.id);
     this.toasts.show(`Moved to ${targetName}`, 'edit');
   }
 
   private async doUndo(): Promise<void> {
     const a = this.undoStack.pop();
+    this.saveUndo();
     if (!a) return void this.toasts.show('Nothing to undo', 'edit');
     try {
       // Put it back first, then take it out of the target.
@@ -106,7 +138,7 @@ export class TrackActions {
       }
       if (a.targetPos !== undefined) await this.library.removeTrack(a.targetId, a.track, a.targetPos);
     } catch (err) {
-      this.undoStack.push(a);
+      this.pushUndo(a);
       await this.refresh(a.sourceId, a.targetId).catch(() => {});
       throw err;
     }

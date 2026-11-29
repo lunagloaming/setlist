@@ -1,59 +1,176 @@
 # Setlist
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 21.2.31.
+Setlist is a keyboard-driven browser app for sorting tracks into playlists while you listen. Browse your Spotify
+library, play a playlist, and use the number keys to copy or move the playing track into one of your favourite
+playlists. It also shows tempo, key and mood for each track, so it suits DJs and anyone building sets.
 
-## Development server
+## Using Setlist
 
-To start a local development server, run:
+### What you need
+
+- A **Spotify Premium** account. Spotify only allows playback in third-party players for Premium users.
+- A desktop browser that supports Spotify's Web Playback SDK (a recent Chrome, Edge, Firefox or Safari).
+- An internet connection. If you're offline, Setlist shows a notice and reconnects when you're back.
+
+### Signing in
+
+On first visit you're sent to Spotify to approve access. Setlist asks to read your playlists, edit them
+(for copy and move), and play audio in the browser. You're then returned to Setlist, which loads your playlists.
+Your sign-in is kept in the browser, so you don't need to repeat it.
+
+### The screen
+
+- **Favourites** (top left) are the playlists you can send tracks to. They're numbered 1, 2, 3 and so on.
+- **Library** (below) lists all your playlists. Type in **Search playlists** to filter them.
+- **The playlist view** (centre) shows the selected playlist and its tracks.
+- **The player bar** (bottom) has previous, play/pause and next, plus a seek bar for the current track.
+
+Click any playlist to view it. Click a track to play it. The **▶** button at the top of a playlist plays it from the
+first track. Playback continues through the playlist in the order shown, so sorting a playlist also sets its play
+order.
+
+### Favourites
+
+Click **edit** in the Favourites header. In this mode you can:
+
+- click **+** on a library playlist to add it to your favourites;
+- click **−** on a favourite to remove it;
+- drag a favourite by its **⠿** handle to reorder it.
+
+A favourite's position decides its number key, so the first favourite is `1`, the second is `2`, and so on, up to
+nine. Click **done** when finished. Your favourites are saved straight away.
+
+### Sorting and track details
+
+Click a column heading to sort by it. Clicking again reverses the order, and a third click returns to the original
+order. The columns are:
+
+| Column | Meaning |
+| --- | --- |
+| Title, Album | Track and album names |
+| BPM | Tempo |
+| Key | Musical key in Camelot notation (for example 8A), coloured so compatible keys look alike |
+| Energy / valence | Two bars: energy (how intense) and valence (how positive). Sorting by this orders tracks from the lowest to the highest "mood" |
+| Duration | Track length |
+
+BPM, key, energy and valence load in the background. Tracks on screen are fetched first, so they may fill in a
+moment after you open a playlist.
+
+### Keyboard shortcuts
+
+Shortcuts don't fire while you're typing in a text box such as the playlist search.
+
+| Key | Action |
+| --- | --- |
+| `Space` | Play or pause |
+| `↑` / `↓` | Previous or next track |
+| `←` / `→` | Rewind or fast-forward by 20% of the track |
+| `Shift` + `←` / `→` | Rewind or fast-forward by 10 seconds |
+| `1`–`9` | **Move** the playing track to that favourite |
+| `Shift` + `1`–`9` | **Copy** the playing track to that favourite |
+| `Ctrl` + `Z` (`⌘ Z` on Mac) | Undo the last copy or move |
+
+### Copying and moving tracks
+
+While a track plays, press a number key to send it to that favourite playlist:
+
+- **Move** (`1`–`9`) adds the track to the end of the favourite, then removes it from the playlist it is playing
+  from. The track is always added first, so a failed step can never lose it.
+- **Copy** (`Shift` + `1`–`9`) adds it to the favourite and leaves it where it is.
+- A short message confirms each action. If the favourite already has the track, nothing is added.
+- **Undo** (`Ctrl` + `Z`) reverses the last action. It puts a moved track back at its original position. You can
+  undo up to the last 7 actions in a row, and the history survives a page reload.
+- You can only **move** a track that is playing from a playlist. Copying works from any source.
+
+Actions run one at a time, in the order you press the keys, so pressing several in a row is safe.
+
+### What is remembered
+
+If you reload the page, Setlist restores the selected playlist, the track you were playing and its position, your
+favourites, your sort order and your last 7 copies and moves (for undo). Playlists and track details are cached in the browser, so they appear quickly.
+
+### Messages and problems
+
+Errors appear as toasts at the top of the screen (click one to dismiss it) and are also written to the browser's
+developer console.
+
+- **"Spotify Premium is required for playback"**: the account isn't Premium.
+- **"Couldn't update the playlist"**: Spotify rejected a copy or move. The message gives the reason. Your track will
+  still be in the original playlist.
+- **Sign-in loops or permission errors**: if Setlist gains new permissions, you're asked to approve them again.
+  If that doesn't resolve it, clear the site's data in your browser and sign in again.
+- **Empty BPM and key columns**: Spotify has restricted its audio-features data for newer apps, so some accounts
+  may not receive it.
+
+## Building and installing
+
+### Requirements
+
+- [Node.js](https://nodejs.org/) (a current LTS release) and npm 11 or later.
+- A Spotify app registered at the [Spotify developer dashboard](https://developer.spotify.com/dashboard).
+
+### Install and run
 
 ```bash
-ng serve
+npm install
+npm start        # serves http://127.0.0.1:4200/
 ```
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
+Open **http://127.0.0.1:4200/** (not `localhost`). Spotify requires a loopback IP address for HTTP redirect URIs,
+and the app is configured to use that address.
 
-## Code scaffolding
+### Spotify configuration
 
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
+Authentication uses the PKCE flow, so there is no client secret. Edit `src/app/auth/spotify-config.ts`:
+
+- `SPOTIFY_CLIENT_ID`: the client ID of your own Spotify app.
+- `SPOTIFY_REDIRECT_URI`: must match a Redirect URI registered in the dashboard exactly. The default is
+  `http://127.0.0.1:4200/`.
+
+While your Spotify app is in development mode, add each user's Spotify account under **User Management** in the
+dashboard. The Web Playback SDK and the playlist edit scopes also need those accounts to be Premium.
+
+If you change `SPOTIFY_SCOPES`, existing users are asked to approve the new permissions at their next visit.
+
+### Tests
 
 ```bash
-ng generate component component-name
+npm test                    # watch mode
+npm test -- --watch=false   # single run
 ```
 
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
+### Production build
 
 ```bash
-ng generate --help
+npm run build
 ```
 
-## Building
+The output goes to `dist/setlist/`. It is a static site that you can host anywhere. If you host it somewhere other
+than `http://127.0.0.1:4200/`, register that address as a Redirect URI in the Spotify dashboard and update
+`SPOTIFY_REDIRECT_URI` to match.
 
-To build the project run:
+### Project layout
 
-```bash
-ng build
-```
+- `src/app/components/`: the UI (sidebar, playlist view, track table, player bar, toasts).
+- `src/app/services/`: playback state, the Spotify player, library access, copy/move/undo and caching.
+- `src/app/workers/`: web workers that load playlists, tracks and audio features in the background.
+- `src/app/auth/`: Spotify sign-in and its configuration.
+- `src/app/util/`: formatting and sorting helpers.
 
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
+Built with Angular 21.
 
-## Running unit tests
+## Licence
 
-To execute unit tests with the [Vitest](https://vitest.dev/) test runner, use the following command:
+Copyright © 2026 Luna Gloaming.
 
-```bash
-ng test
-```
+Setlist is free software: you can redistribute it and/or modify it under the terms of the GNU Lesser General
+Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option)
+any later version. It is distributed in the hope that it will be useful, but without any warranty; without even the
+implied warranty of merchantability or fitness for a particular purpose. See the GNU Lesser General Public License
+for more details.
 
-## Running end-to-end tests
+The full text is in [COPYING.LESSER](COPYING.LESSER), which supplements the GNU General Public License in
+[COPYING](COPYING).
 
-For end-to-end (e2e) testing, run:
-
-```bash
-ng e2e
-```
-
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
-
-## Additional Resources
-
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
+Setlist is not affiliated with or endorsed by Spotify. Use of the Spotify Web API and Web Playback SDK is subject to
+Spotify's own terms.
