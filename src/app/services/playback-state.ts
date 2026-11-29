@@ -5,15 +5,39 @@ import { MusicLibrary } from './music-library';
 
 const SESSION_KEY = 'setlist.session';
 
-/** What survives a page refresh. Extend (current track, position) as playback becomes real. */
+/** A playing track resumes after a refresh only if it was saved this recently (ms). */
+const RESUME_WINDOW = 30_000;
+/** While playing, save the position this often (in ticks of one second). */
+const SAVE_EVERY = 5;
+
+/** What survives a page refresh. */
 interface Session {
   playlistId?: string;
+  /** The current track, kept whole so it shows before any playlist has loaded. */
+  track?: Track;
+  /** Playlist the queue came from, so next/previous work again after a refresh. */
+  queueSource?: string;
+  position?: number;
+  playing?: boolean;
+  /** Epoch ms when position/playing were saved. */
+  savedAt?: number;
 }
 
 function loadSession(): Session {
   try {
     const v = JSON.parse(localStorage.getItem(SESSION_KEY) ?? '{}');
-    return v && typeof v === 'object' && typeof v.playlistId === 'string' ? { playlistId: v.playlistId } : {};
+    if (!v || typeof v !== 'object') return {};
+    const s: Session = {};
+    if (typeof v.playlistId === 'string') s.playlistId = v.playlistId;
+    const t = v.track;
+    if (t && typeof t.id === 'string' && typeof t.durationSec === 'number' && typeof t.title === 'string') {
+      s.track = t;
+      if (typeof v.queueSource === 'string') s.queueSource = v.queueSource;
+      if (typeof v.position === 'number') s.position = v.position;
+      s.playing = v.playing === true;
+      if (typeof v.savedAt === 'number') s.savedAt = v.savedAt;
+    }
+    return s;
   } catch {
     return {};
   }
@@ -41,10 +65,17 @@ export class PlaybackState {
   });
 
   private timer: ReturnType<typeof setInterval> | undefined;
+  private ticks = 0;
+  private queueSource: string | undefined;
 
   private session = loadSession();
 
   constructor() {
+    this.restorePlayback();
+    // Capture the exact position when the page goes away (refresh, close, tab switch).
+    addEventListener('pagehide', () => this.savePlayback());
+    addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.savePlayback(); });
+
     // Restore the last playlist once the library knows about it; failing that, the first favourite.
     let restored = false;
     effect(() => {
@@ -61,6 +92,53 @@ export class PlaybackState {
         if (id && !this.selectedId()) void this.select(id);
       });
     });
+    this.restoreQueue();
+  }
+
+  /** The track, position and play/pause state, straight from the last session. */
+  private restorePlayback(): void {
+    const s = this.session;
+    if (!s.track) return;
+    const track = s.track;
+    const elapsed = Date.now() - (s.savedAt ?? 0);
+    const resume = s.playing === true && elapsed >= 0 && elapsed < RESUME_WINDOW;
+    // A playing track carries on from where it would have got to during the refresh.
+    const position = (s.position ?? 0) + (resume ? Math.floor(elapsed / 1000) : 0);
+    this.queue = [track];
+    this.queueSource = s.queueSource;
+    this.current.set(track);
+    this.position.set(Math.max(0, Math.min(position, track.durationSec - (resume ? 1 : 0))));
+    if (resume) this.setPlaying(true);
+  }
+
+  /** Once the library knows the playlist the queue came from, load it so next/previous work. */
+  private restoreQueue(): void {
+    const source = this.queueSource;
+    if (!source) return;
+    let done = false;
+    effect(() => {
+      const known = [...this.library.targets(), ...this.library.sources()].some(p => p.id === source);
+      const busy = this.library.busy();
+      if (done || (!known && busy)) return;
+      done = true;
+      if (!known) return;
+      untracked(() => {
+        this.library.getPlaylist(source).then(d => {
+          const cur = this.current();
+          // Only if nothing else has taken over the queue meanwhile.
+          if (this.queueSource === source && cur && this.queue.length === 1 && d.tracks.some(t => t.id === cur.id)) {
+            this.queue = d.tracks;
+          }
+        }, err => console.warn('Could not restore the play queue', err));
+      });
+    });
+  }
+
+  private savePlayback(): void {
+    const cur = this.current();
+    this.save(cur
+      ? { track: cur, queueSource: this.queueSource, position: this.position(), playing: this.isPlaying(), savedAt: Date.now() }
+      : { track: undefined, queueSource: undefined, position: undefined, playing: undefined, savedAt: undefined });
   }
 
   private save(patch: Session): void {
@@ -87,11 +165,20 @@ export class PlaybackState {
     }
   }
 
-  play(track: Track, from: Track[] = this.selected()?.tracks ?? []): void {
+  play(track: Track, from: Track[] = this.selected()?.tracks ?? [], position = 0): void {
+    if (from !== this.queue) {
+      // Remember where the queue came from (only known when it is the open playlist).
+      this.queueSource = from === this.selected()?.tracks ? (this.selectedId() ?? undefined) : undefined;
+    }
     this.queue = from;
     this.current.set(track);
-    this.position.set(0);
+    this.position.set(position);
     this.setPlaying(true);
+  }
+
+  /** Clicking a track starts it a fifth of the way in. */
+  playClicked(track: Track, from: Track[] = this.selected()?.tracks ?? []): void {
+    this.play(track, from, Math.floor(track.durationSec * 0.2));
   }
 
   toggle(): void {
@@ -106,24 +193,55 @@ export class PlaybackState {
   next(): void { this.step(1); }
   prev(): void { this.step(-1); }
 
-  seek(sec: number): void { this.position.set(sec); }
+  seek(sec: number): void {
+    this.position.set(sec);
+    this.savePlayback();
+  }
 
-  private step(delta: number): void {
+  /**
+   * Move within the current track by a fraction of its duration (negative to rewind).
+   * Never leaves the track: if the move would pass either end, nothing happens.
+   * Resumes playback if paused. Returns whether it moved.
+   */
+  seekBy(fraction: number): boolean {
+    const cur = this.current();
+    if (!cur) return false;
+    const to = Math.round(this.position() + cur.durationSec * fraction);
+    if (to < 0 || to >= cur.durationSec) return false;
+    this.position.set(to);
+    // Seeking a paused track also resumes it.
+    if (this.isPlaying()) this.savePlayback(); else this.setPlaying(true);
+    return true;
+  }
+
+  /** Move to the previous/next track in the queue; false if there isn't one. */
+  private step(delta: number): boolean {
     const cur = this.current();
     const i = cur ? this.queue.findIndex(t => t.id === cur.id) : -1;
     const n = this.queue[i + delta];
     if (n) this.play(n, this.queue);
+    return !!n;
   }
 
   private setPlaying(on: boolean): void {
     this.isPlaying.set(on);
     clearInterval(this.timer);
+    this.savePlayback();
     if (on) {
+      this.ticks = 0;
       this.timer = setInterval(() => {
         const cur = this.current();
         if (!cur) return;
-        if (this.position() + 1 >= cur.durationSec) this.next();
-        else this.position.update(p => p + 1);
+        if (this.position() + 1 >= cur.durationSec) {
+          // Finished on its own: on to the next track, or stop at the end of the queue.
+          if (!this.step(1)) {
+            this.position.set(cur.durationSec);
+            this.setPlaying(false);
+          }
+        } else {
+          this.position.update(p => p + 1);
+          if (++this.ticks % SAVE_EVERY === 0) this.savePlayback();
+        }
       }, 1000);
     }
   }

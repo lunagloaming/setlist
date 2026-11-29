@@ -14,8 +14,7 @@ import { Cover } from './cover';
     </div>
     <div class="body">
       @for (t of tracks(); track $index; let i = $index) {
-        <div class="row" [class.playing]="state.current()?.id === t.id" (dblclick)="state.play(t, tracks())"
-          (click)="state.play(t, tracks())">
+        <div class="row" [class.playing]="state.current()?.id === t.id" (click)="state.playClicked(t, tracks())">
           <span class="num">
             @if (state.current()?.id === t.id) { <span class="note">♪</span> } @else { {{ i + 1 }} }
           </span>

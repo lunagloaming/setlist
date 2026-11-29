@@ -14,6 +14,10 @@ export interface Track {
   durationSec: number;
   /** Placeholder artwork colour (real artwork URL later). */
   color: string;
+  /** When it was added to the playlist (ISO), when the source provides it. */
+  addedAt?: string;
   /** Artwork URL, when the source provides one. */
   imageUrl?: string;
+  /** Largest artwork, shown when hovering the now-playing image. */
+  largeImageUrl?: string;
 }

@@ -87,8 +87,16 @@ export interface ApiTrack {
 }
 /** Spotify renamed the playlist item's `track` field to `item`; accept either. */
 export interface ApiPlaylistItem {
+  added_at?: string | null;
   item?: ApiTrack | null;
   track?: ApiTrack | null;
+}
+
+/** A playlist's last-modified time: the most recent time any track was added ('' if unknown). */
+export function latestAdded(tracks: Track[]): string {
+  let max = '';
+  for (const t of tracks) if (t.addedAt && t.addedAt > max) max = t.addedAt;
+  return max;
 }
 
 export function playlistItemsUrl(id: string): string {
@@ -110,6 +118,8 @@ export function toTracks(page: Page<ApiPlaylistItem>): Track[] {
       durationSec: Math.round(t.duration_ms / 1000),
       color: colorFor(id),
       imageUrl: thumbnail(t.album?.images),
+      largeImageUrl: t.album?.images?.[0]?.url, // largest first
+      addedAt: entry?.added_at ?? undefined,
     });
   }
   return out;
@@ -124,7 +134,7 @@ export type TracksWorkerMessage =
   | { type: 'skip'; id: string };
 export type TracksReply =
   /** `tracks` is present only when the worker could not persist them (so the main thread must keep them). */
-  | { type: 'tracks'; id: string; snapshotId: string; sec: number; tracks?: Track[] }
+  | { type: 'tracks'; id: string; snapshotId: string; sec: number; modified: string; tracks?: Track[] }
   | { type: 'done' }
   | { type: 'unauthorized' }
   | { type: 'error'; message: string };

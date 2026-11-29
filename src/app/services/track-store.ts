@@ -1,5 +1,5 @@
 import { Track } from '../models/track';
-import { colorFor } from './spotify-playlists';
+import { colorFor, latestAdded } from './spotify-playlists';
 import { done, openDb, STORE_META, STORE_TRACKS, wrap } from './db';
 
 /**
@@ -14,38 +14,54 @@ import { done, openDb, STORE_META, STORE_TRACKS, wrap } from './db';
 const IMAGE_PREFIX = 'https://i.scdn.co/image/';
 const MAX_BUDGET = 64 * 1024 * 1024;
 const FALLBACK_BUDGET = 32 * 1024 * 1024;
+/** Bump when stored rows gain fields; older entries are then treated as missing and refetched. */
+const FORMAT = 2;
 const QUOTA_FRACTION = 0.1;
 /** Don't add to a nearly full origin, whatever our own share is. */
 const FULL_ORIGIN = 0.8;
 
-type Row = [id: string, title: string, artists: string, album: string, sec: number, img?: string];
+type Row = [id: string, title: string, artists: string, album: string, sec: number, img: string, addedAt: string, largeImg: string];
 
 export interface TrackMeta {
   id: string;
   snapshotId: string;
   /** Total runtime in seconds. */
   sec: number;
+  /** Latest added-at among the tracks ('' if none). Absent in entries written before it was stored. */
+  modified?: string;
+  /** Row layout version (see FORMAT); absent or lower means a legacy entry. */
+  format?: number;
   /** Approximate stored size. */
   bytes: number;
   lastUsed: number;
 }
 interface TrackRecord { id: string; rows: Row[] }
 
+const shorten = (u: string | undefined) => (u?.startsWith(IMAGE_PREFIX) ? u.slice(IMAGE_PREFIX.length) : u) ?? '';
+const expand = (u: string) => (!u ? undefined : u.startsWith('http') ? u : IMAGE_PREFIX + u);
+
+export function isCurrent(m: TrackMeta | undefined): m is TrackMeta {
+  return m?.format === FORMAT;
+}
+
 function encode(tracks: Track[]): { rows: Row[]; bytes: number } {
   let bytes = 0;
   const rows = tracks.map((t): Row => {
-    const img = t.imageUrl?.startsWith(IMAGE_PREFIX) ? t.imageUrl.slice(IMAGE_PREFIX.length) : t.imageUrl;
-    const row: Row = img ? [t.id, t.title, t.artists, t.album, t.durationSec, img] : [t.id, t.title, t.artists, t.album, t.durationSec];
-    bytes += 24 + t.id.length + t.title.length + t.artists.length + t.album.length + (img?.length ?? 0);
+    const img = shorten(t.imageUrl);
+    const large = shorten(t.largeImageUrl);
+    const row: Row = [t.id, t.title, t.artists, t.album, t.durationSec, img, t.addedAt ?? '', large];
+    bytes += 40 + t.id.length + t.title.length + t.artists.length + t.album.length + img.length + large.length + (t.addedAt?.length ?? 0);
     return row;
   });
   return { rows, bytes };
 }
 
 function decode(rows: Row[]): Track[] {
-  return rows.map(([id, title, artists, album, durationSec, img]) => ({
+  return rows.map(([id, title, artists, album, durationSec, img, addedAt, large]) => ({
     id, title, artists, album, durationSec, color: colorFor(id),
-    imageUrl: img === undefined ? undefined : img.startsWith('http') ? img : IMAGE_PREFIX + img,
+    imageUrl: expand(img),
+    largeImageUrl: expand(large),
+    addedAt: addedAt || undefined,
   }));
 }
 
@@ -83,7 +99,8 @@ export class TrackStore {
     const tx = this.db.transaction([STORE_META, STORE_TRACKS], 'readwrite');
     const metas = tx.objectStore(STORE_META);
     const meta = await wrap(metas.get(id) as IDBRequest<TrackMeta | undefined>);
-    if (meta?.snapshotId !== snapshotId) return null;
+    // Legacy-format entries are treated as missing, so they get refetched.
+    if (!isCurrent(meta) || meta.snapshotId !== snapshotId) return null;
     const rec = await wrap(tx.objectStore(STORE_TRACKS).get(id) as IDBRequest<TrackRecord | undefined>);
     if (!rec) return null;
     metas.put({ ...meta, lastUsed: Date.now() });
@@ -95,7 +112,7 @@ export class TrackStore {
     const { rows, bytes } = encode(tracks);
     if (bytes > this.limit) return false;
     const meta: TrackMeta = {
-      id, snapshotId, bytes, lastUsed: Date.now(), sec: tracks.reduce((s, t) => s + t.durationSec, 0),
+      id, snapshotId, bytes, lastUsed: Date.now(), modified: latestAdded(tracks), format: FORMAT, sec: tracks.reduce((s, t) => s + t.durationSec, 0),
     };
     for (const evictAll of [false, true]) {
       try {

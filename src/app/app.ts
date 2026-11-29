@@ -1,4 +1,5 @@
-import { Component } from '@angular/core';
+import { Component, inject } from '@angular/core';
+import { PlaybackState } from './services/playback-state';
 import { PlayerBar } from './components/player-bar';
 import { PlaylistView } from './components/playlist-view';
 import { Sidebar } from './components/sidebar';
@@ -12,5 +13,25 @@ import { Sidebar } from './components/sidebar';
     <app-player-bar class="player" />
   `,
   styleUrl: './app.scss',
+  host: { '(document:keydown)': 'onKey($event)' },
 })
-export class App {}
+export class App {
+  private readonly state = inject(PlaybackState);
+
+  /** Left/right arrows rewind/advance by 20% of the current track; space toggles play/pause. */
+  protected onKey(e: KeyboardEvent): void {
+    const arrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+    if (!arrow && e.key !== ' ') return;
+    if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    // Leave the keys alone while typing (e.g. the playlist filter), and let space press a focused button.
+    const t = e.target as HTMLElement | null;
+    if (t?.closest('input, textarea, select, [contenteditable]')) return;
+    if (!arrow) {
+      if (t?.closest('button, a[href], [role="button"]')) return;
+      e.preventDefault(); // don't scroll the page
+      if (!e.repeat) this.state.toggle();
+      return;
+    }
+    if (this.state.seekBy(e.key === 'ArrowRight' ? 0.2 : -0.2)) e.preventDefault();
+  }
+}

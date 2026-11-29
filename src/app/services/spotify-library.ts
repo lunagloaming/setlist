@@ -1,8 +1,8 @@
 import { Injectable, signal, computed } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
-import { TrackStore } from './track-store';
+import { isCurrent, TrackStore } from './track-store';
 import {
-  ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, Page, playlistItemsUrl, toCached, toTracks, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
@@ -26,13 +26,22 @@ export class SpotifyLibrary extends MusicLibrary {
   private readonly all = signal<Playlist[]>([]);
   private readonly favouriteIds = signal<string[]>(loadFavourites());
 
+  /** The list with last-modified times filled in where tracks are known. */
+  private readonly list = computed<Playlist[]>(() => {
+    const runtimes = this.runtimes();
+    return this.all().map(p => {
+      const modified = runtimes.get(p.id)?.modified;
+      return modified ? { ...p, modified } : p;
+    });
+  });
+
   readonly targets = computed<Playlist[]>(() => {
-    const byId = new Map(this.all().map(p => [p.id, p]));
+    const byId = new Map(this.list().map(p => [p.id, p]));
     return this.favouriteIds().flatMap(id => byId.get(id) ?? []);
   });
   readonly sources = computed<Playlist[]>(() => {
     const fav = new Set(this.favouriteIds());
-    return this.all().filter(p => !fav.has(p.id));
+    return this.list().filter(p => !fav.has(p.id));
   });
 
   /** Latest known snapshot_id per playlist, from the playlist list. */
@@ -44,7 +53,7 @@ export class SpotifyLibrary extends MusicLibrary {
   private readonly details = new Map<string, { snapshotId: string; tracks: Promise<Track[]> }>();
 
   /** Runtime of each playlist whose tracks are known, valid for the stated snapshot. */
-  private readonly runtimes = signal(new Map<string, { snapshotId: string; sec: number }>());
+  private readonly runtimes = signal(new Map<string, { snapshotId: string; sec: number; modified: string }>());
   readonly durations = computed(() => new Map([...this.runtimes()].map(([id, r]) => [id, r.sec])));
   private trackWorker: Worker | null = null;
   private visible: string[] = [];
@@ -141,8 +150,9 @@ export class SpotifyLibrary extends MusicLibrary {
   /** Read runtimes of persisted playlists, so they show without any fetch. */
   private async loadPersisted(): Promise<void> {
     const metas = await (await this.store)?.meta().catch(() => []) ?? [];
-    this.persisted = new Map(metas.map(m => [m.id, m.snapshotId]));
-    for (const m of metas) this.recordSeconds(m.id, m.snapshotId, m.sec);
+    // Legacy-format entries are left out so the worker refetches them.
+    this.persisted = new Map(metas.filter(isCurrent).map(m => [m.id, m.snapshotId]));
+    for (const m of metas) this.recordSeconds(m.id, m.snapshotId, m.sec, m.modified ?? '');
   }
 
   private async fetchTracks(id: string): Promise<Track[]> {
@@ -165,12 +175,12 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   private recordRuntime(id: string, snapshotId: string, tracks: Track[]): void {
-    this.recordSeconds(id, snapshotId, tracks.reduce((s, t) => s + t.durationSec, 0));
+    this.recordSeconds(id, snapshotId, tracks.reduce((s, t) => s + t.durationSec, 0), latestAdded(tracks));
   }
 
-  private recordSeconds(id: string, snapshotId: string, sec: number): void {
+  private recordSeconds(id: string, snapshotId: string, sec: number, modified: string): void {
     if (this.snapshots.get(id) !== snapshotId) return;
-    this.runtimes.update(m => new Map(m).set(id, { snapshotId, sec }));
+    this.runtimes.update(m => new Map(m).set(id, { snapshotId, sec, modified }));
   }
 
   /**
@@ -206,9 +216,9 @@ export class SpotifyLibrary extends MusicLibrary {
       worker.onmessage = ({ data }: MessageEvent<TracksReply>) => {
         switch (data.type) {
           case 'tracks': {
-            const { id, snapshotId, sec, tracks } = data;
+            const { id, snapshotId, sec, modified, tracks } = data;
             if (this.snapshots.get(id) !== snapshotId) break; // the playlist has moved on
-            this.recordSeconds(id, snapshotId, sec);
+            this.recordSeconds(id, snapshotId, sec, modified);
             if (!tracks) {
               this.persisted.set(id, snapshotId); // read back from IndexedDB when opened
             } else if (this.details.get(id)?.snapshotId !== snapshotId) {

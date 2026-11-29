@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { ApiPlaylistItem, Page, playlistItemsUrl, toTracks, TracksReply, TracksWorkerMessage } from '../services/spotify-playlists';
+import { ApiPlaylistItem, latestAdded, Page, playlistItemsUrl, toTracks, TracksReply, TracksWorkerMessage } from '../services/spotify-playlists';
 import { TrackStore } from '../services/track-store';
 import { Track } from '../models/track';
 
@@ -105,7 +105,7 @@ async function run(job: Job): Promise<void> {
     const saved = (await store?.put(job.id, job.snapshotId, job.tracks).catch(() => false)) ?? false;
     const sec = job.tracks.reduce((s, t) => s + t.durationSec, 0);
     // Persisted: the main thread reads them back when needed, so don't hold them in memory twice.
-    reply({ type: 'tracks', id: job.id, snapshotId: job.snapshotId, sec, tracks: saved ? undefined : job.tracks });
+    reply({ type: 'tracks', id: job.id, snapshotId: job.snapshotId, sec, modified: latestAdded(job.tracks), tracks: saved ? undefined : job.tracks });
   } catch (err) {
     if (ctrl.signal.aborted) return;
     if (err instanceof Unauthorized) {

@@ -1,4 +1,4 @@
-import { Component, inject } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { PlaybackState } from '../services/playback-state';
 import { MusicLibrary } from '../services/music-library';
 import { formatClock } from '../util/format';
@@ -10,7 +10,10 @@ import { Cover } from './cover';
   template: `
     <div class="now">
       @if (state.current(); as t) {
-        <app-cover [color]="t.color" [size]="50" />
+        <div class="art" (mouseenter)="hover.set(true)" (mouseleave)="hover.set(false)">
+          <app-cover [color]="t.color" [src]="t.imageUrl" [size]="50" />
+          @if (hover() && t.largeImageUrl; as big) { <img class="big" [src]="big" alt="" /> }
+        </div>
         <div class="txt"><div class="t1">{{ t.title }}</div><div class="t2">{{ t.artists }}</div></div>
       }
     </div>
@@ -40,8 +43,12 @@ import { Cover } from './cover';
   `,
   styles: `
     :host { display: grid; grid-template-columns: 1fr minmax(320px, 560px) 1fr; align-items: center; gap: 16px;
-      padding: 0 16px; height: 88px; }
+      padding: 0 16px 10px; height: 72px; }
     .now { display: flex; gap: 14px; align-items: center; min-width: 0; }
+    .art { position: relative; flex: none; width: 50px; height: 50px; }
+    /* Lower-left corner of the enlarged image sits on the lower-left corner of the thumbnail. */
+    .big { position: absolute; left: 0; bottom: 0; z-index: 10; width: 300px; height: 300px; object-fit: cover;
+      border-radius: 30px; background: var(--panel); box-shadow: 0 8px 28px rgba(0,0,0,.6); pointer-events: none; }
     .txt { min-width: 0; } .t1 { font-size: 15px; } .t2 { font-size: 12px; color: var(--text-2); margin-top: 2px; }
     .t1, .t2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .center { display: flex; flex-direction: column; align-items: center; gap: 4px; }
@@ -64,6 +71,7 @@ export class PlayerBar {
   protected readonly state = inject(PlaybackState);
   protected readonly library = inject(MusicLibrary);
   protected readonly clock = formatClock;
+  protected readonly hover = signal(false);
   protected pct(): number {
     const d = this.state.current()?.durationSec ?? 0;
     return d ? (this.state.position() / d) * 100 : 0;
