@@ -1,5 +1,6 @@
 import { Signal } from '@angular/core';
 import { Playlist, PlaylistDetail } from '../models/playlist';
+import { Track } from '../models/track';
 import { TrackFeatures } from './spotify-playlists';
 
 /**
@@ -26,6 +27,14 @@ export abstract class MusicLibrary {
    */
   abstract wantFeatures(visible: string[], all: string[]): void;
   abstract getPlaylist(id: string): Promise<PlaylistDetail>;
+  /** Index of the first occurrence of a track in a playlist's own order, or -1. */
+  abstract trackPosition(playlistId: string, trackId: string): Promise<number>;
+  /** Append a track to the end of a playlist; resolves to the index it was added at. */
+  abstract appendTrack(playlistId: string, track: Track): Promise<number>;
+  /** Insert a track so it ends up at `position`. */
+  abstract insertTrack(playlistId: string, track: Track, position: number): Promise<void>;
+  /** Remove a track, preferring the occurrence at `position`. Does nothing if it isn't there. */
+  abstract removeTrack(playlistId: string, track: Track, position: number): Promise<void>;
   /** Replace the ordered favourites list with these playlist ids. */
   abstract setFavourites(ids: string[]): void;
 }

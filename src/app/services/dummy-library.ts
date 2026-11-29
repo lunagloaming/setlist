@@ -24,6 +24,11 @@ export class DummyLibrary extends MusicLibrary {
   readonly features = signal<ReadonlyMap<string, TrackFeatures>>(new Map());
   wantFeatures(): void {}
 
+  async trackPosition(): Promise<number> { return -1; }
+  async appendTrack(): Promise<number> { throw new Error('Editing playlists is not supported here'); }
+  async insertTrack(): Promise<void> { throw new Error('Editing playlists is not supported here'); }
+  async removeTrack(): Promise<void> { throw new Error('Editing playlists is not supported here'); }
+
   setVisible(): void {}
 
   setFavourites(ids: string[]): void {

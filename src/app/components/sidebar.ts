@@ -119,14 +119,21 @@ export class Sidebar {
     this.editing.set(true);
   }
   protected done(): void {
-    const d = this.draft();
-    if (d) this.library.setFavourites(d);
     this.draft.set(null);
     this.editing.set(false);
   }
+
+  /** Every change is saved as it is made, so a refresh in the middle of editing loses nothing. */
+  private change(update: (ids: string[]) => string[]): void {
+    const d = this.draft();
+    if (!d) return;
+    const next = update(d);
+    this.draft.set(next);
+    this.library.setFavourites(next);
+  }
+
   protected reorder(e: CdkDragDrop<unknown>): void {
-    this.draft.update(d => {
-      if (!d) return d;
+    this.change(d => {
       const next = [...d];
       moveItemInArray(next, e.previousIndex, e.currentIndex);
       return next;
@@ -144,6 +151,6 @@ export class Sidebar {
     }, 120);
   }
 
-  protected unfavourite(id: string): void { this.draft.update(d => d?.filter(x => x !== id) ?? null); }
-  protected favourite(id: string): void { this.draft.update(d => (d ? [...d, id] : null)); }
+  protected unfavourite(id: string): void { this.change(d => d.filter(x => x !== id)); }
+  protected favourite(id: string): void { this.change(d => (d.includes(id) ? d : [...d, id])); }
 }

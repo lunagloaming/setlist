@@ -77,6 +77,8 @@ export class PlaybackState {
   private ticks = 0;
   private unloading = false;
   private queueSource: string | undefined;
+  /** Where the current track last was in the queue, for when it is removed from it. */
+  private queuePos = -1;
   /** The track list the table is currently showing (identity matters; see play()). */
   private displayed: Track[] | null = null;
 
@@ -219,7 +221,12 @@ export class PlaybackState {
    */
   setDisplayed(playlistId: string | null, tracks: Track[]): void {
     this.displayed = tracks;
-    if (playlistId && playlistId === this.queueSource && tracks.length) this.queue = tracks;
+    if (playlistId && playlistId === this.queueSource && tracks.length) {
+      this.queue = tracks;
+      const cur = this.current();
+      const i = cur ? tracks.findIndex(t => t.id === cur.id) : -1;
+      if (i >= 0) this.queuePos = i;
+    }
   }
 
   play(track: Track, from: Track[] = this.displayed ?? this.selected()?.tracks ?? [], position = 0): void {
@@ -229,6 +236,7 @@ export class PlaybackState {
       this.queueSource = fromOpenPlaylist ? (this.selected()?.id ?? undefined) : undefined;
     }
     this.queue = from;
+    this.queuePos = from.findIndex(t => t.id === track.id);
     this.current.set(track);
     this.position.set(position);
     this.setPlaying(true);
@@ -238,6 +246,18 @@ export class PlaybackState {
   /** Clicking a track starts it a fifth of the way in. */
   playClicked(track: Track, from: Track[] = this.displayed ?? this.selected()?.tracks ?? []): void {
     this.play(track, from, Math.floor(track.durationSec * 0.2));
+  }
+
+  /** The playlist the current track is being played from, if known. */
+  get playingFrom(): string | undefined {
+    return this.queueSource;
+  }
+
+  /** The playlist changed in the library's cache (no network needed): show it as it now is. */
+  async reload(id: string): Promise<void> {
+    if (this.selectedId() !== id) return;
+    const detail = await this.library.getPlaylist(id);
+    if (this.selectedId() === id) this.selected.set(detail);
   }
 
   /** Start the open playlist from the top of what is displayed. */
@@ -319,7 +339,14 @@ export class PlaybackState {
   private step(delta: number): boolean {
     const cur = this.current();
     const i = cur ? this.queue.findIndex(t => t.id === cur.id) : -1;
-    const n = this.queue[i + delta];
+    let n: Track | undefined;
+    if (i < 0 && cur && this.queuePos >= 0) {
+      // The playing track was taken out of the queue (moved to another playlist): what followed it
+      // now sits where it was, and what preceded it is just before.
+      n = this.queue[delta > 0 ? this.queuePos : this.queuePos - 1];
+    } else {
+      n = this.queue[i + delta];
+    }
     if (n) this.play(n, this.queue);
     return !!n;
   }

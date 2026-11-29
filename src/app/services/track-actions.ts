@@ -1,0 +1,116 @@
+import { inject, Injectable } from '@angular/core';
+import { Track } from '../models/track';
+import { MusicLibrary } from './music-library';
+import { PlaybackState } from './playback-state';
+import { Toasts } from './toasts';
+
+/** One copy or move, with what is needed to reverse it exactly. */
+interface Action {
+  kind: 'copy' | 'move';
+  track: Track;
+  /** Moves only: where the track was removed from, and at what index. */
+  sourceId?: string;
+  sourcePos?: number;
+  targetId: string;
+  /** Index it was appended at, or undefined if the target already had it (so nothing was added). */
+  targetPos?: number;
+}
+
+/**
+ * Copy/move the playing track into a favourite playlist (number keys), and undo (Ctrl+Z).
+ * Always the end of the target; always add before remove so a failure can never lose a track.
+ * Operations run one at a time, in the order requested.
+ */
+@Injectable({ providedIn: 'root' })
+export class TrackActions {
+  private readonly library = inject(MusicLibrary);
+  private readonly state = inject(PlaybackState);
+  private readonly toasts = inject(Toasts);
+  private readonly undoStack: Action[] = [];
+  private chain: Promise<void> = Promise.resolve();
+
+  /** Favourite number `n` (1-based, as on its badge): copy (shift) or move the playing track there. */
+  send(n: number, copy: boolean): void {
+    this.enqueue(() => this.doSend(n, copy));
+  }
+
+  undo(): void {
+    this.enqueue(() => this.doUndo());
+  }
+
+  private enqueue(job: () => Promise<void>): void {
+    this.chain = this.chain.then(job).catch(err => this.fail(err));
+  }
+
+  private fail(err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('Playlist edit failed:', msg);
+    this.toasts.show(`Couldn't update the playlist: ${msg}`, 'edit-error', 8000);
+  }
+
+  private name(id: string): string {
+    return [...this.library.targets(), ...this.library.sources()].find(p => p.id === id)?.name ?? 'playlist';
+  }
+
+  private async refresh(...ids: (string | undefined)[]): Promise<void> {
+    for (const id of new Set(ids)) if (id) await this.state.reload(id);
+  }
+
+  private async doSend(n: number, copy: boolean): Promise<void> {
+    const target = this.library.targets()[n - 1];
+    const track = this.state.current();
+    if (!target) return;
+    if (!track) return void this.toasts.show('Nothing is playing', 'edit');
+    const targetName = `“${target.name}”`;
+
+    const sourceId = this.state.playingFrom;
+    if (!copy && !sourceId) {
+      return void this.toasts.show("Can't move: the playing track didn't come from a playlist", 'edit');
+    }
+    if (sourceId === target.id) return void this.toasts.show(`Already in ${targetName}`, 'edit');
+
+    const alreadyThere = (await this.library.trackPosition(target.id, track.id)) >= 0;
+    if (copy) {
+      if (alreadyThere) return void this.toasts.show(`Already in ${targetName}`, 'edit');
+      const targetPos = await this.library.appendTrack(target.id, track);
+      this.undoStack.push({ kind: 'copy', track, targetId: target.id, targetPos });
+      await this.refresh(target.id);
+      return void this.toasts.show(`Copied to ${targetName}`, 'edit');
+    }
+
+    const source = sourceId!;
+    const sourcePos = await this.library.trackPosition(source, track.id);
+    if (sourcePos < 0) return void this.toasts.show(`This track is no longer in “${this.name(source)}”`, 'edit');
+    // Add first: if the removal then fails, the track is in both places rather than in neither.
+    const targetPos = alreadyThere ? undefined : await this.library.appendTrack(target.id, track);
+    try {
+      await this.library.removeTrack(source, track, sourcePos);
+    } catch (err) {
+      if (targetPos !== undefined) await this.library.removeTrack(target.id, track, targetPos).catch(() => {});
+      await this.refresh(source, target.id);
+      throw err;
+    }
+    this.undoStack.push({ kind: 'move', track, sourceId: source, sourcePos, targetId: target.id, targetPos });
+    await this.refresh(source, target.id);
+    this.toasts.show(`Moved to ${targetName}`, 'edit');
+  }
+
+  private async doUndo(): Promise<void> {
+    const a = this.undoStack.pop();
+    if (!a) return void this.toasts.show('Nothing to undo', 'edit');
+    try {
+      // Put it back first, then take it out of the target.
+      if (a.kind === 'move') {
+        await this.library.insertTrack(a.sourceId!, a.track, a.sourcePos!);
+        a.kind = 'copy'; // the source is whole again; a retry only has the target left to clean up
+      }
+      if (a.targetPos !== undefined) await this.library.removeTrack(a.targetId, a.track, a.targetPos);
+    } catch (err) {
+      this.undoStack.push(a);
+      await this.refresh(a.sourceId, a.targetId).catch(() => {});
+      throw err;
+    }
+    await this.refresh(a.sourceId, a.targetId);
+    this.toasts.show(`Undid ${a.sourceId ? 'move' : 'copy'}`, 'edit');
+  }
+}

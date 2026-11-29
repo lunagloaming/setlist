@@ -2,7 +2,7 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  API, ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
@@ -173,8 +173,18 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   setFavourites(ids: string[]): void {
-    this.favouriteIds.set(ids);
-    localStorage.setItem(FAVOURITES_KEY, JSON.stringify(ids));
+    // Keep saved favourites we can't see yet (the playlist list may still be loading) rather than
+    // silently forgetting them; they sit after the ones just chosen.
+    const known = new Set(this.all().map(p => p.id));
+    const chosen = new Set(ids);
+    const unseen = this.favouriteIds().filter(id => !chosen.has(id) && !known.has(id));
+    const next = [...ids, ...unseen];
+    this.favouriteIds.set(next);
+    try {
+      localStorage.setItem(FAVOURITES_KEY, JSON.stringify(next));
+    } catch (err) {
+      console.warn('Could not save favourites', err);
+    }
   }
 
   async getPlaylist(id: string): Promise<PlaylistDetail> {
@@ -192,6 +202,49 @@ export class SpotifyLibrary extends MusicLibrary {
     }
     const tracks = await entry.tracks;
     return { ...p, trackIds: tracks.map(t => t.id), tracks, durationSec: tracks.reduce((s, t) => s + t.durationSec, 0) };
+  }
+
+  async trackPosition(playlistId: string, trackId: string): Promise<number> {
+    return (await this.getPlaylist(playlistId)).tracks.findIndex(t => t.id === trackId);
+  }
+
+  async appendTrack(playlistId: string, track: Track): Promise<number> {
+    const position = (await this.getPlaylist(playlistId)).tracks.length;
+    const added = { ...track, addedAt: new Date().toISOString() };
+    const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+      method: 'POST',
+      body: { uris: [trackUri(track)] },
+    });
+    await this.applyChange(playlistId, r.snapshot_id, ts => [...ts, added]);
+    return position;
+  }
+
+  async insertTrack(playlistId: string, track: Track, position: number): Promise<void> {
+    const tracks = (await this.getPlaylist(playlistId)).tracks;
+    const at = Math.max(0, Math.min(position, tracks.length));
+    const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+      method: 'POST',
+      body: { uris: [trackUri(track)], position: at },
+    });
+    await this.applyChange(playlistId, r.snapshot_id, ts => {
+      const next = [...ts];
+      next.splice(Math.min(at, ts.length), 0, track);
+      return next;
+    });
+  }
+
+  async removeTrack(playlistId: string, track: Track, position: number): Promise<void> {
+    const tracks = (await this.getPlaylist(playlistId)).tracks;
+    // The occurrence we expect; failing that, the last one (a track we appended sits at the end).
+    const at = tracks[position]?.id === track.id ? position : tracks.map(t => t.id).lastIndexOf(track.id);
+    if (at < 0) return;
+    const item = { uri: trackUri(track), positions: [at] };
+    // `tracks` is the older field name and `items` the newer; Spotify ignores the one it doesn't know.
+    const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+      method: 'DELETE',
+      body: { tracks: [item], items: [item], snapshot_id: this.snapshots.get(playlistId) },
+    });
+    await this.applyChange(playlistId, r.snapshot_id, ts => ts.filter((_, i) => i !== at));
   }
 
   /**
@@ -216,6 +269,7 @@ export class SpotifyLibrary extends MusicLibrary {
     next.then(t => {
       this.recordRuntime(id, snapshotId, t);
       this.persist(id, snapshotId, t);
+      this.all.update(l => l.map(p => (p.id === id ? { ...p, trackCount: t.length } : p)));
     }, () => {});
     next.catch(() => { if (this.details.get(id) === updated) this.details.delete(id); });
     await next;
@@ -411,7 +465,7 @@ export class SpotifyLibrary extends MusicLibrary {
     });
   }
 
-  private async get<T>(url: string): Promise<T> {
+  private async get<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
     let token = SpotifyAuth.accessToken();
     if (!token) {
       const r = await SpotifyAuth.refresh();
@@ -420,7 +474,14 @@ export class SpotifyLibrary extends MusicLibrary {
       if (r === 'ok') token = SpotifyAuth.accessToken();
     }
     const res = token
-      ? await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+      ? await fetch(url, {
+          method: init.method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(init.body !== undefined && { 'Content-Type': 'application/json' }),
+          },
+          body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        })
       : null;
     if (!res || res.status === 401) {
       // Token missing or rejected: start over with the PKCE flow.
@@ -428,7 +489,19 @@ export class SpotifyLibrary extends MusicLibrary {
       await SpotifyAuth.login();
       return new Promise<T>(() => {});
     }
-    if (!res.ok) throw new Error(`Spotify API ${res.status} for ${url}`);
+    if (!res.ok) {
+      const detail = await res.json().then(j => j?.error?.message as string | undefined, () => undefined);
+      throw new Error(`Spotify API ${res.status}${detail ? `: ${detail}` : ''} for ${url}`);
+    }
     return res.json();
   }
+}
+
+function itemsUrl(playlistId: string): string {
+  return `${API}/playlists/${encodeURIComponent(playlistId)}/items`;
+}
+
+function trackUri(track: Track): string {
+  if (track.id.startsWith('local:')) throw new Error("Local files can't be added to playlists");
+  return `spotify:track:${track.id}`;
 }
