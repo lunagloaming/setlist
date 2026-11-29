@@ -19,3 +19,12 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; overflow: hidden; }
 ::-webkit-scrollbar { width: 8px; }
 ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .15); border-radius: 4px; }
+
+.offline { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; padding: 24px; text-align: center; }
+.offline-icon { color: var(--muted); margin-bottom: 8px; }
+.offline h1 { margin: 0; font-size: 28px; font-weight: 800; }
+.offline p { margin: 0; max-width: 360px; font-size: 14px; color: var(--text-2); line-height: 1.5; }
+.offline button { margin-top: 12px; background: var(--accent); color: #fff; border: 0; border-radius: 999px;
+  padding: 10px 22px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.offline button:hover { filter: brightness(1.1); }

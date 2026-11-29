@@ -48,6 +48,12 @@ async function tokenRequest(params: Record<string, string>): Promise<Response> {
   });
 }
 
+export class OfflineError extends Error {
+  constructor() {
+    super('offline');
+  }
+}
+
 /** Spotify PKCE (authorization code) flow, tokens kept in localStorage. */
 export const SpotifyAuth = {
   /** The current access token if it is still valid, else null. */
@@ -101,28 +107,34 @@ export const SpotifyAuth = {
     return true;
   },
 
-  /** Use the refresh token to get a new access token. */
-  async refresh(): Promise<boolean> {
+  /**
+   * Use the refresh token to get a new access token. 'rejected' means there is no usable
+   * refresh token; 'network' means we couldn't reach Spotify (the refresh token may still be fine).
+   */
+  async refresh(): Promise<'ok' | 'rejected' | 'network'> {
     const t = load();
-    if (!t?.refreshToken) return false;
+    if (!t?.refreshToken) return 'rejected';
     try {
       const res = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken });
-      if (!res.ok) return false;
+      if (!res.ok) return 'rejected';
       save(await res.json(), t);
-      return true;
+      return 'ok';
     } catch {
-      // Network failure: treat like a rejected refresh so callers fall through to login.
-      return false;
+      return 'network';
     }
   },
 
   /**
    * Make sure a valid access token exists: use the stored one, finish a pending redirect,
    * or refresh. Otherwise redirect to Spotify and return false (caller must not render).
+   * Throws OfflineError, keeping stored tokens, if we cannot reach Spotify.
    */
   async ensure(): Promise<boolean> {
     if (await this.handleCallback()) return true;
-    if (this.accessToken() || (await this.refresh())) return true;
+    if (this.accessToken()) return true;
+    const r = await this.refresh();
+    if (r === 'ok') return true;
+    if (r === 'network' || !navigator.onLine) throw new OfflineError();
     this.clear();
     await this.login();
     return false;

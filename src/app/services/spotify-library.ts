@@ -58,7 +58,7 @@ export class SpotifyLibrary extends MusicLibrary {
 
   constructor() {
     super();
-    void this.loadPlaylists();
+    this.loadPlaylists().catch(err => console.warn('Could not refresh playlists', err));
   }
 
   setFavourites(ids: string[]): void {
@@ -117,7 +117,12 @@ export class SpotifyLibrary extends MusicLibrary {
 
   private async get<T>(url: string): Promise<T> {
     let token = SpotifyAuth.accessToken();
-    if (!token && (await SpotifyAuth.refresh())) token = SpotifyAuth.accessToken();
+    if (!token) {
+      const r = await SpotifyAuth.refresh();
+      // Offline: keep tokens and the cached list rather than bouncing to login.
+      if (r === 'network') throw new Error('Spotify unreachable');
+      if (r === 'ok') token = SpotifyAuth.accessToken();
+    }
     const res = token
       ? await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
       : null;
