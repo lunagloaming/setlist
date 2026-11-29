@@ -1,5 +1,6 @@
 import { Signal } from '@angular/core';
 import { Playlist, PlaylistDetail } from '../models/playlist';
+import { TrackFeatures } from './spotify-playlists';
 
 /**
  * Seam between the UI and wherever music data lives. The dummy
@@ -17,6 +18,13 @@ export abstract class MusicLibrary {
   abstract readonly durations: Signal<ReadonlyMap<string, number>>;
   /** Tell the library which playlists are on screen, so their data is loaded first. */
   abstract setVisible(ids: string[]): void;
+  /** BPM, key, energy and valence by track id, as they are loaded. */
+  abstract readonly features: Signal<ReadonlyMap<string, TrackFeatures>>;
+  /**
+   * The track table wants features: `visible` (on screen) are loaded first, then the rest of `all`
+   * (the open playlist, in displayed order). Each call supersedes the previous one.
+   */
+  abstract wantFeatures(visible: string[], all: string[]): void;
   abstract getPlaylist(id: string): Promise<PlaylistDetail>;
   /** Replace the ordered favourites list with these playlist ids. */
   abstract setFavourites(ids: string[]): void;

@@ -1,20 +1,35 @@
-import { Component, inject, input } from '@angular/core';
+import { Component, computed, effect, inject, input, untracked } from '@angular/core';
 import { Track } from '../models/track';
+import { MusicLibrary } from '../services/music-library';
 import { PlaybackState } from '../services/playback-state';
 import { formatClock } from '../util/format';
+import { SortKey, sortTracks } from '../util/sort';
 import { Cover } from './cover';
+import { InView } from './in-view';
 
 @Component({
   selector: 'app-track-table',
-  imports: [Cover],
+  imports: [Cover, InView],
   template: `
     <div class="row head">
-      <span class="num">#</span><span>Title</span><span>Album</span>
-      <span class="bpm">BPM</span><span>Key</span><span>Energy / valence</span><span class="dur">Duration</span>
+      <span class="num">#</span>
+      <button class="h" (click)="state.cycleSort('title')" [attr.aria-sort]="aria('title')">Title{{ arrow('title') }}</button>
+      <button class="h" (click)="state.cycleSort('album')" [attr.aria-sort]="aria('album')">Album{{ arrow('album') }}</button>
+      <button class="h bpm" (click)="state.cycleSort('bpm')" [attr.aria-sort]="aria('bpm')">BPM{{ arrow('bpm') }}</button>
+      <button class="h" (click)="state.cycleSort('key')" [attr.aria-sort]="aria('key')">Key{{ arrow('key') }}</button>
+      <button class="h" title="Emotionify order (distance from origin on valence and energy)"
+        (click)="state.cycleSort('mood')" [attr.aria-sort]="aria('mood')">Energy / valence{{ arrow('mood') }}</button>
+      <button class="h dur" (click)="state.cycleSort('duration')" [attr.aria-sort]="aria('duration')">Duration{{ arrow('duration') }}</button>
     </div>
     <div class="body">
-      @for (t of tracks(); track $index; let i = $index) {
-        <div class="row" [class.playing]="state.current()?.id === t.id" (click)="state.playClicked(t, tracks())">
+      @for (t of sorted(); track $index; let i = $index) {
+        @let f = library.features().get(t.id);
+        @let bpm = f?.bpm ?? t.bpm;
+        @let key = f?.key ?? t.key;
+        @let energy = f?.energy ?? t.energy;
+        @let valence = f?.valence ?? t.valence;
+        <div class="row" [class.playing]="state.current()?.id === t.id" (click)="state.playClicked(t, sorted())"
+          appInView (inViewChange)="seen(i, $event)">
           <span class="num">
             @if (state.current()?.id === t.id) { <span class="note">♪</span> } @else { {{ i + 1 }} }
           </span>
@@ -23,11 +38,11 @@ import { Cover } from './cover';
             <span class="tt"><span class="t1">{{ t.title }}</span><span class="t2">{{ t.artists }}</span></span>
           </span>
           <span class="album">{{ t.album }}</span>
-          <span class="bpm">{{ t.bpm }}</span>
-          <span>@if (t.key) { <span class="key" [style.background]="keyColor(t.key)">{{ t.key }}</span> }</span>
+          <span class="bpm">{{ bpm }}</span>
+          <span>@if (key) { <span class="key" [style.background]="keyColor(key)">{{ key }}</span> }</span>
           <span class="bars">
-            @if (t.energy !== undefined) { <i class="e" [style.width.%]="t.energy * 100"></i> }
-            @if (t.valence !== undefined) { <i class="v" [style.width.%]="t.valence * 100"></i> }
+            @if (energy !== undefined) { <i class="e" [style.width.%]="energy * 100"></i> }
+            @if (valence !== undefined) { <i class="v" [style.width.%]="valence * 100"></i> }
           </span>
           <span class="dur">{{ clock(t.durationSec) }}</span>
         </div>
@@ -38,6 +53,10 @@ import { Cover } from './cover';
     :host { display: flex; flex-direction: column; min-height: 0; flex: 1; }
     .row { display: grid; align-items: center; gap: 12px; padding: 0 16px; border-radius: 6px;
       grid-template-columns: 32px minmax(180px, 3fr) minmax(120px, 2.5fr) 48px 56px 100px 72px; }
+    .h { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left;
+      cursor: pointer; white-space: nowrap; }
+    .h:hover { color: var(--text); }
+    .h.bpm, .h.dur { text-align: right; }
     .head { font-size: 12px; color: var(--muted); height: 36px; border-bottom: 1px solid var(--line);
       margin: 0 8px; padding: 0 8px; }
     .body { overflow-y: auto; flex: 1; padding: 8px; }
@@ -65,8 +84,59 @@ import { Cover } from './cover';
 })
 export class TrackTable {
   protected readonly state = inject(PlaybackState);
+  protected readonly library = inject(MusicLibrary);
   readonly tracks = input.required<Track[]>();
   protected readonly clock = formatClock;
+
+  /** Indexes of the rows currently on screen (rows are reused as the track list changes). */
+  private readonly onScreen = new Set<number>();
+  private reportTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** The tracks in displayed order: the playlist's own order, or sorted by a column. */
+  protected readonly sorted = computed(() => {
+    const feats = this.library.features();
+    return sortTracks(this.tracks(), this.state.sort(), t => {
+      const f = feats.get(t.id);
+      return { bpm: f?.bpm ?? t.bpm, key: f?.key ?? t.key, energy: f?.energy ?? t.energy, valence: f?.valence ?? t.valence };
+    });
+  });
+
+  constructor() {
+    // A new track list or sort needs its features asked for even before any row reports visibility.
+    effect(() => {
+      this.tracks();
+      this.state.sort();
+      this.scheduleReport();
+    });
+    // The player follows what is displayed (see PlaybackState.setDisplayed).
+    effect(() => this.state.setDisplayed(this.state.selected()?.id ?? null, this.sorted()));
+  }
+
+  protected arrow(key: SortKey): string {
+    const s = this.state.sort();
+    return s?.key === key ? (s.dir === 'asc' ? ' ▲' : ' ▼') : '';
+  }
+
+  protected aria(key: SortKey): 'ascending' | 'descending' | 'none' {
+    const s = this.state.sort();
+    return s?.key !== key ? 'none' : s.dir === 'asc' ? 'ascending' : 'descending';
+  }
+
+  protected seen(index: number, visible: boolean): void {
+    if (visible) this.onScreen.add(index); else this.onScreen.delete(index);
+    this.scheduleReport();
+  }
+
+  /** Once scrolling settles, ask for the on-screen rows' features first, then the whole list's. */
+  private scheduleReport(): void {
+    clearTimeout(this.reportTimer);
+    this.reportTimer = setTimeout(() => {
+      // Displayed order: the visible rows are the ones at these indexes of the (possibly sorted) list.
+      const shown = untracked(this.sorted);
+      const visible = [...this.onScreen].filter(i => i < shown.length).sort((a, b) => a - b).map(i => shown[i].id);
+      this.library.wantFeatures(visible, shown.map(t => t.id));
+    }, 120);
+  }
 
   /** Camelot wheel: hue by number, lighter for major (B). */
   protected keyColor(key: string): string {

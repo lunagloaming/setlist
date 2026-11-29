@@ -48,7 +48,7 @@ import { Cover } from './cover';
     .art { position: relative; flex: none; width: 50px; height: 50px; }
     /* Lower-left corner of the enlarged image sits on the lower-left corner of the thumbnail. */
     .big { position: absolute; left: 0; bottom: 0; z-index: 10; width: 300px; height: 300px; object-fit: cover;
-      border-radius: 30px; background: var(--panel); box-shadow: 0 8px 28px rgba(0,0,0,.6); pointer-events: none; }
+      background: var(--panel); box-shadow: 0 8px 28px rgba(0,0,0,.6); pointer-events: none; }
     .txt { min-width: 0; } .t1 { font-size: 15px; } .t2 { font-size: 12px; color: var(--text-2); margin-top: 2px; }
     .t1, .t2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .center { display: flex; flex-direction: column; align-items: center; gap: 4px; }

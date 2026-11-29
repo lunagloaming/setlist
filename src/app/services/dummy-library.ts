@@ -2,6 +2,7 @@ import { computed, Injectable, signal } from '@angular/core';
 import { SOURCES, TARGETS, TRACK_POOL } from '../data/dummy-data';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { MusicLibrary } from './music-library';
+import { TrackFeatures } from './spotify-playlists';
 
 @Injectable()
 export class DummyLibrary extends MusicLibrary {
@@ -19,6 +20,9 @@ export class DummyLibrary extends MusicLibrary {
     const fav = new Set(this.favouriteIds());
     return this.all.filter(p => !fav.has(p.id));
   });
+
+  readonly features = signal<ReadonlyMap<string, TrackFeatures>>(new Map());
+  wantFeatures(): void {}
 
   setVisible(): void {}
 

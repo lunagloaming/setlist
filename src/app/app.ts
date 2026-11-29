@@ -5,6 +5,9 @@ import { PlayerBar } from './components/player-bar';
 import { PlaylistView } from './components/playlist-view';
 import { Sidebar } from './components/sidebar';
 
+/** Shift + left/right moves by this many seconds. */
+const FINE_SEEK_SEC = 10;
+
 @Component({
   selector: 'app-root',
   imports: [Sidebar, PlaylistView, PlayerBar, ToastHost],
@@ -20,13 +23,14 @@ import { Sidebar } from './components/sidebar';
 export class App {
   private readonly state = inject(PlaybackState);
 
-  /** Left/right arrows rewind/advance by 20% of the current track; up/down arrows go to the previous/next track; space toggles play/pause. */
+  /** Left/right arrows rewind/advance by 20% of the current track (10 seconds with shift); up/down arrows go to the previous/next track; space toggles play/pause. */
   protected onKey(e: KeyboardEvent): void {
     const seekKey = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
     const trackKey = e.key === 'ArrowUp' || e.key === 'ArrowDown';
     if (!seekKey && !trackKey && e.key !== ' ') return;
-    if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
-    // Leave the keys alone while typing (e.g. the playlist filter), and let space press a focused button.
+    // Shift is only meaningful for left/right (fine seeking).
+    if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || (e.shiftKey && !seekKey)) return;
+    // Leave the keys alone while typing (e.g. the playlist search), and let space press a focused button.
     const t = e.target as HTMLElement | null;
     if (t?.closest('input, textarea, select, [contenteditable]')) return;
     if (trackKey) {
@@ -39,6 +43,8 @@ export class App {
       if (!e.repeat) this.state.toggle();
       return;
     }
-    if (this.state.seekBy(e.key === 'ArrowRight' ? 0.2 : -0.2)) e.preventDefault();
+    const dir = e.key === 'ArrowRight' ? 1 : -1;
+    const moved = e.shiftKey ? this.state.seekBySeconds(dir * FINE_SEEK_SEC) : this.state.seekBy(dir * 0.2);
+    if (moved) e.preventDefault();
   }
 }

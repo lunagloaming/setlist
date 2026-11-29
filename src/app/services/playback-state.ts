@@ -3,6 +3,7 @@ import { PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
 import { MusicLibrary } from './music-library';
 import { SpotifyPlayer } from './spotify-player';
+import { SORT_KEYS, SortKey, SortState } from '../util/sort';
 
 const SESSION_KEY = 'setlist.session';
 
@@ -20,6 +21,8 @@ interface Session {
   queueSource?: string;
   position?: number;
   playing?: boolean;
+  /** Column sort of the open playlist. */
+  sort?: SortState;
   /** Epoch ms when position/playing were saved. */
   savedAt?: number;
 }
@@ -30,6 +33,8 @@ function loadSession(): Session {
     if (!v || typeof v !== 'object') return {};
     const s: Session = {};
     if (typeof v.playlistId === 'string') s.playlistId = v.playlistId;
+    const so = v.sort;
+    if (so && SORT_KEYS.includes(so.key) && (so.dir === 'asc' || so.dir === 'desc')) s.sort = { key: so.key, dir: so.dir };
     const t = v.track;
     if (t && typeof t.id === 'string' && typeof t.durationSec === 'number' && typeof t.title === 'string') {
       s.track = t;
@@ -53,6 +58,8 @@ export class PlaybackState {
   readonly selectedId = signal<string | null>(null);
   readonly selected = signal<PlaylistDetail | null>(null);
   readonly loading = signal(false);
+  /** Column sort of the open playlist; null is the playlist's natural order. */
+  readonly sort = signal<SortState | null>(null);
 
   readonly current = signal<Track | null>(null);
   private queue: Track[] = [];
@@ -70,6 +77,8 @@ export class PlaybackState {
   private ticks = 0;
   private unloading = false;
   private queueSource: string | undefined;
+  /** The track list the table is currently showing (identity matters; see play()). */
+  private displayed: Track[] | null = null;
 
   private session = loadSession();
 
@@ -108,7 +117,10 @@ export class PlaybackState {
       restored = true;
       untracked(() => {
         const id = found ? saved : this.library.targets()[0]?.id;
-        if (id && !this.selectedId()) void this.select(id);
+        if (id && !this.selectedId()) {
+          if (found && this.session.sort) this.sort.set(this.session.sort);
+          void this.select(id, true);
+        }
       });
     });
     this.restoreQueue();
@@ -170,7 +182,9 @@ export class PlaybackState {
     } catch { /* storage full or disabled: just don't remember */ }
   }
 
-  async select(id: string): Promise<void> {
+  async select(id: string, keepSort = false): Promise<void> {
+    // Sorting belongs to the playlist being viewed.
+    if (!keepSort && this.selectedId() !== id) this.setSort(null);
     this.selectedId.set(id);
     this.save({ playlistId: id });
     // Show the header straight away; tracks arrive once loaded (immediately if cached).
@@ -187,10 +201,32 @@ export class PlaybackState {
     }
   }
 
-  play(track: Track, from: Track[] = this.selected()?.tracks ?? [], position = 0): void {
+  /** Column header click: ascending, then descending, then back to natural order. */
+  cycleSort(key: SortKey): void {
+    const s = this.sort();
+    this.setSort(s?.key !== key ? { key, dir: 'asc' } : s.dir === 'asc' ? { key, dir: 'desc' } : null);
+  }
+
+  private setSort(s: SortState | null): void {
+    this.sort.set(s);
+    this.save({ sort: s ?? undefined });
+  }
+
+  /**
+   * The table tells us the order the open playlist is displayed in (sorted or not). If that is the
+   * playlist being played from, it becomes the queue, so next/previous and a track ending on its
+   * own follow what is on screen, including when the sort changes mid-track.
+   */
+  setDisplayed(playlistId: string | null, tracks: Track[]): void {
+    this.displayed = tracks;
+    if (playlistId && playlistId === this.queueSource && tracks.length) this.queue = tracks;
+  }
+
+  play(track: Track, from: Track[] = this.displayed ?? this.selected()?.tracks ?? [], position = 0): void {
     if (from !== this.queue) {
       // Remember where the queue came from (only known when it is the open playlist).
-      this.queueSource = from === this.selected()?.tracks ? (this.selectedId() ?? undefined) : undefined;
+      const fromOpenPlaylist = from === this.displayed || from === this.selected()?.tracks;
+      this.queueSource = fromOpenPlaylist ? (this.selected()?.id ?? undefined) : undefined;
     }
     this.queue = from;
     this.current.set(track);
@@ -200,14 +236,19 @@ export class PlaybackState {
   }
 
   /** Clicking a track starts it a fifth of the way in. */
-  playClicked(track: Track, from: Track[] = this.selected()?.tracks ?? []): void {
+  playClicked(track: Track, from: Track[] = this.displayed ?? this.selected()?.tracks ?? []): void {
     this.play(track, from, Math.floor(track.durationSec * 0.2));
+  }
+
+  /** Start the open playlist from the top of what is displayed. */
+  playFirst(): void {
+    const first = (this.displayed ?? this.selected()?.tracks)?.[0];
+    if (first) this.play(first);
   }
 
   toggle(): void {
     if (!this.current()) {
-      const first = this.selected()?.tracks[0];
-      if (first) this.play(first);
+      this.playFirst();
       return;
     }
     if (this.isPlaying()) {
@@ -250,13 +291,22 @@ export class PlaybackState {
 
   /**
    * Move within the current track by a fraction of its duration (negative to rewind).
-   * Never leaves the track: if the move would pass either end, nothing happens.
-   * Resumes playback if paused. Returns whether it moved.
+   * See seekBySeconds for the rules.
    */
   seekBy(fraction: number): boolean {
     const cur = this.current();
+    return !!cur && this.seekBySeconds(cur.durationSec * fraction);
+  }
+
+  /**
+   * Move within the current track by a number of seconds (negative to rewind). Never leaves the
+   * track: if the move would pass either end, nothing happens. Resumes playback if paused.
+   * Returns whether it moved.
+   */
+  seekBySeconds(delta: number): boolean {
+    const cur = this.current();
     if (!cur) return false;
-    const to = Math.round(this.position() + cur.durationSec * fraction);
+    const to = Math.round(this.position() + delta);
     if (to < 0 || to >= cur.durationSec) return false;
     this.position.set(to);
     void this.engine.seek(to * 1000);

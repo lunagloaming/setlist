@@ -44,7 +44,6 @@ export class PlaylistView {
   });
 
   protected playAll(): void {
-    const t = this.state.selected()?.tracks[0];
-    if (t) this.state.play(t);
+    this.state.playFirst();
   }
 }

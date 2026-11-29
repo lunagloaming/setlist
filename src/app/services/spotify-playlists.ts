@@ -138,3 +138,61 @@ export type TracksReply =
   | { type: 'done' }
   | { type: 'unauthorized' }
   | { type: 'error'; message: string };
+
+/** What Spotify's audio features give us for the track table. */
+export interface TrackFeatures {
+  bpm: number;
+  /** Camelot notation, e.g. "8A"; '' when Spotify could not detect a key. */
+  key: string;
+  /** 0..1 */
+  energy: number;
+  /** 0..1 */
+  valence: number;
+}
+/** `f` absent: Spotify has no features for this track (remembered so we don't ask again). */
+export interface FeatureRecord {
+  id: string;
+  f?: TrackFeatures;
+}
+export interface ApiAudioFeatures {
+  id: string;
+  tempo: number;
+  /** Pitch class, 0 = C ... 11 = B; -1 if not detected. */
+  key: number;
+  /** 1 = major, 0 = minor. */
+  mode: number;
+  energy: number;
+  valence: number;
+}
+
+// Camelot number for each pitch class (C, C#, D, ... B), major (B) and minor (A).
+const CAMELOT_MAJOR = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
+const CAMELOT_MINOR = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
+
+export function camelot(key: number, mode: number): string {
+  if (!Number.isInteger(key) || key < 0 || key > 11) return '';
+  return mode === 1 ? `${CAMELOT_MAJOR[key]}B` : `${CAMELOT_MINOR[key]}A`;
+}
+
+export function toFeatures(a: ApiAudioFeatures): TrackFeatures {
+  return { bpm: Math.round(a.tempo), key: camelot(a.key, a.mode), energy: a.energy, valence: a.valence };
+}
+
+export const AUDIO_FEATURES_URL = `${API}/audio-features`;
+/** Spotify's per-request cap on audio-features lookups. */
+export const FEATURES_BATCH = 100;
+
+/** Messages for the background audio-features worker. */
+export interface FeaturesRequest {
+  token: string;
+  /** Track ids to load first (the rows on screen). Replaces any earlier request's lists. */
+  high: string[];
+  /** Then these (the rest of the playlist). */
+  low: string[];
+}
+export type FeaturesReply =
+  | { type: 'features'; records: FeatureRecord[] }
+  | { type: 'unauthorized' }
+  /** Spotify refuses audio features to this app (HTTP 403). */
+  | { type: 'unavailable' }
+  | { type: 'error'; message: string };

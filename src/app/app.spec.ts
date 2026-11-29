@@ -16,12 +16,12 @@ describe('App', () => {
     expect(TestBed.createComponent(App).componentInstance).toBeTruthy();
   });
 
-  it('renders targets and a library filter', async () => {
+  it('renders targets and a library search', async () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelectorAll('.targets app-playlist-row').length).toBe(7);
-    expect(el.querySelector('input[placeholder="Filter playlists"]')).toBeTruthy();
+    expect(el.querySelector('input[placeholder="Search playlists"]')).toBeTruthy();
   });
 
   it('edit mode stages favourite changes and commits on done', async () => {

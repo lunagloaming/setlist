@@ -35,12 +35,12 @@ import { PlaylistRow } from './playlist-row';
         <span>LIBRARY</span>
         @if (library.busy()) { <span class="spinner" role="status" aria-label="Loading playlists"></span> }
       </header>
-      <input type="search" placeholder="Filter playlists" [value]="filter()"
+      <input type="search" placeholder="Search playlists" aria-label="Search playlists" [value]="filter()"
         (input)="filter.set($any($event.target).value)" />
       <div class="list">
         @for (p of filtered(); track p.id) {
           <app-playlist-row [playlist]="p" [durationSec]="library.durations().get(p.id) ?? 0"
-            [action]="editing() ? 'add' : null" (actionClick)="favourite(p.id)"
+            [action]="editing() && !isFavourite(p.id) ? 'add' : null" (actionClick)="favourite(p.id)"
             [class.selected]="state.selectedId() === p.id" (click)="state.select(p.id)"
               appInView (inViewChange)="seen(p.id, $event)" />
         } @empty {
@@ -99,14 +99,20 @@ export class Sidebar {
   });
   private readonly librarySources = computed<Playlist[]>(() => {
     const d = this.draft();
-    const list = d
-      ? this.everything().filter(p => !new Set(d).has(p.id))
-      : this.library.sources();
+    // Favourites live in their own list, and only show here when searching.
+    const list = this.filter().trim()
+      ? this.everything()
+      : d
+        ? this.everything().filter(p => !new Set(d).has(p.id))
+        : this.library.sources();
     // Latest modified first where known; otherwise keep the order received (sort is stable).
     return [...list].sort((a, b) => (b.modified ?? '').localeCompare(a.modified ?? ''));
   });
   protected readonly filtered = computed(() =>
     this.librarySources().filter(p => matchesFilter(p.name, this.filter())));
+
+  private readonly favouriteIds = computed(() => new Set(this.favourites().map(p => p.id)));
+  protected isFavourite(id: string): boolean { return this.favouriteIds().has(id); }
 
   protected edit(): void {
     this.draft.set(this.library.targets().map(p => p.id));

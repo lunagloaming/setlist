@@ -1,6 +1,6 @@
 import { Track } from '../models/track';
-import { colorFor, latestAdded } from './spotify-playlists';
-import { done, openDb, STORE_META, STORE_TRACKS, wrap } from './db';
+import { colorFor, FeatureRecord, latestAdded } from './spotify-playlists';
+import { done, openDb, STORE_FEATURES, STORE_META, STORE_TRACKS, wrap } from './db';
 
 /**
  * Persistent track cache in IndexedDB, built to stay well inside browser storage limits:
@@ -16,6 +16,8 @@ const MAX_BUDGET = 64 * 1024 * 1024;
 const FALLBACK_BUDGET = 32 * 1024 * 1024;
 /** Bump when stored rows gain fields; older entries are then treated as missing and refetched. */
 const FORMAT = 2;
+/** Features are tiny (~60 bytes each); stop adding past this many tracks. */
+const MAX_FEATURES = 150_000;
 const QUOTA_FRACTION = 0.1;
 /** Don't add to a nearly full origin, whatever our own share is. */
 const FULL_ORIGIN = 0.8;
@@ -36,6 +38,8 @@ export interface TrackMeta {
   lastUsed: number;
 }
 interface TrackRecord { id: string; rows: Row[] }
+/** f = [bpm, key, energy, valence]; absent when Spotify has none. */
+interface FeatureRow { id: string; f?: [number, string, number, number] }
 
 const shorten = (u: string | undefined) => (u?.startsWith(IMAGE_PREFIX) ? u.slice(IMAGE_PREFIX.length) : u) ?? '';
 const expand = (u: string) => (!u ? undefined : u.startsWith('http') ? u : IMAGE_PREFIX + u);
@@ -88,6 +92,25 @@ export class TrackStore {
   /** Ask the browser not to evict the origin's storage under pressure. Best effort; main thread only. */
   static requestPersistence(): void {
     void navigator.storage?.persist?.().catch(() => {});
+  }
+
+  /** Cached audio features for these tracks (only the ones we have). */
+  async getFeatures(ids: string[]): Promise<FeatureRecord[]> {
+    const store = this.db.transaction(STORE_FEATURES).objectStore(STORE_FEATURES);
+    const rows = await Promise.all(ids.map(id => wrap(store.get(id) as IDBRequest<FeatureRow | undefined>)));
+    return rows.flatMap((r): FeatureRecord[] =>
+      r ? [{ id: r.id, f: r.f && { bpm: r.f[0], key: r.f[1], energy: r.f[2], valence: r.f[3] } }] : []);
+  }
+
+  /** Store audio features. Silently does nothing once the cap is reached; throws on a storage error. */
+  async putFeatures(records: FeatureRecord[]): Promise<void> {
+    const tx = this.db.transaction(STORE_FEATURES, 'readwrite');
+    const store = tx.objectStore(STORE_FEATURES);
+    if ((await wrap(store.count())) > MAX_FEATURES) return;
+    for (const r of records) {
+      store.put({ id: r.id, f: r.f && [r.f.bpm, r.f.key, r.f.energy, r.f.valence] } satisfies FeatureRow);
+    }
+    await done(tx);
   }
 
   async meta(): Promise<TrackMeta[]> {

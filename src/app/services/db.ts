@@ -1,10 +1,12 @@
 export const DB_NAME = 'setlist';
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 export const STORE_PLAYLISTS = 'playlists';
 /** Track rows, keyed by playlist id. Large; read one playlist at a time. */
 export const STORE_TRACKS = 'tracks';
 /** Small per-playlist bookkeeping for the tracks store (snapshot, runtime, size, last use). */
 export const STORE_META = 'meta';
+/** Per-track audio features (BPM, key, energy, valence), keyed by track id. Independent of playlists. */
+export const STORE_FEATURES = 'features';
 
 export function wrap<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -27,7 +29,7 @@ export async function openDb(): Promise<IDBDatabase | null> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const name of [STORE_PLAYLISTS, STORE_TRACKS, STORE_META]) {
+      for (const name of [STORE_PLAYLISTS, STORE_TRACKS, STORE_META, STORE_FEATURES]) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: 'id' });
       }
     };

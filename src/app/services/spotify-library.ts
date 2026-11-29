@@ -1,13 +1,14 @@
-import { Injectable, signal, computed } from '@angular/core';
+import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
 import { MusicLibrary } from './music-library';
+import { Toasts } from './toasts';
 
 const FAVOURITES_KEY = 'setlist.favourites';
 
@@ -61,6 +62,18 @@ export class SpotifyLibrary extends MusicLibrary {
   /** Snapshot of each playlist whose tracks are in the persistent store. */
   private persisted = new Map<string, string>();
 
+  readonly features = signal<ReadonlyMap<string, TrackFeatures>>(new Map());
+  private readonly toasts = inject(Toasts);
+  private featuresWorker: Worker | null = null;
+  /** Tracks Spotify has no features for. */
+  private readonly noFeatures = new Set<string>();
+  /** Tracks already looked up in the persistent store (so we only ask it once). */
+  private readonly featuresChecked = new Set<string>();
+  private featuresSeq = 0;
+  private lastFeaturesRequest: Omit<FeaturesRequest, 'token'> | null = null;
+  private featuresRefreshed = false;
+  private featuresUnavailable = false;
+
   private readonly inFlight = signal(0);
   readonly busy = computed(() => this.inFlight() > 0);
 
@@ -73,6 +86,90 @@ export class SpotifyLibrary extends MusicLibrary {
   setVisible(ids: string[]): void {
     this.visible = ids;
     this.trackWorker?.postMessage({ type: 'priority', ids } satisfies TracksWorkerMessage);
+  }
+
+  wantFeatures(visible: string[], all: string[]): void {
+    void this.requestFeatures(visible, all).catch(err => console.warn('Could not request audio features', err));
+  }
+
+  private async requestFeatures(visible: string[], all: string[]): Promise<void> {
+    if (this.featuresUnavailable) return;
+    const seq = ++this.featuresSeq;
+    const playable = (ids: string[]) => [...new Set(ids)].filter(id => !id.startsWith('local:'));
+    const everything = playable(all);
+    const known = (id: string) => this.features().has(id) || this.noFeatures.has(id);
+
+    // Persisted values first: no network needed for those.
+    const unchecked = everything.filter(id => !known(id) && !this.featuresChecked.has(id));
+    if (unchecked.length) {
+      const stored = await (await this.store)?.getFeatures(unchecked).catch(() => []) ?? [];
+      if (seq !== this.featuresSeq) return; // a newer request superseded this one
+      for (const id of unchecked) this.featuresChecked.add(id);
+      this.applyFeatures(stored);
+    }
+
+    const high = playable(visible).filter(id => !known(id));
+    const low = everything.filter(id => !known(id));
+    if (!high.length && !low.length) return;
+    this.lastFeaturesRequest = { high, low };
+    this.featuresRefreshed = false;
+    await this.sendFeaturesRequest();
+  }
+
+  private async sendFeaturesRequest(): Promise<void> {
+    const req = this.lastFeaturesRequest;
+    if (!req) return;
+    let token = SpotifyAuth.accessToken();
+    if (!token) {
+      await SpotifyAuth.refresh();
+      token = SpotifyAuth.accessToken();
+    }
+    if (!token) return;
+    this.featuresWorker ??= this.startFeaturesWorker();
+    this.featuresWorker.postMessage({ token, ...req } satisfies FeaturesRequest);
+  }
+
+  private startFeaturesWorker(): Worker {
+    const worker = new Worker(new URL('../workers/features.worker', import.meta.url), { type: 'module' });
+    worker.onmessage = ({ data }: MessageEvent<FeaturesReply>) => {
+      switch (data.type) {
+        case 'features':
+          this.applyFeatures(data.records);
+          break;
+        case 'unauthorized':
+          // Token expired while the worker was running: refresh and resend once.
+          if (!this.featuresRefreshed) {
+            this.featuresRefreshed = true;
+            void SpotifyAuth.refresh().then(() => this.sendFeaturesRequest());
+          }
+          break;
+        case 'unavailable':
+          this.featuresUnavailable = true;
+          this.toasts.show("Spotify isn't providing BPM/key data to this app", 'features');
+          worker.terminate();
+          this.featuresWorker = null;
+          break;
+        case 'error':
+          console.warn('Audio features batch failed', data.message);
+          break;
+      }
+    };
+    worker.onerror = e => {
+      console.warn('Audio features worker failed', e.message);
+      worker.terminate();
+      this.featuresWorker = null;
+    };
+    return worker;
+  }
+
+  private applyFeatures(records: { id: string; f?: TrackFeatures }[]): void {
+    if (!records.length) return;
+    const next = new Map(this.features());
+    for (const r of records) {
+      if (r.f) next.set(r.id, r.f);
+      else this.noFeatures.add(r.id);
+    }
+    this.features.set(next);
   }
 
   setFavourites(ids: string[]): void {
