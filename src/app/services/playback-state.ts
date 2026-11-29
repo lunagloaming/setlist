@@ -235,8 +235,12 @@ export class PlaybackState {
     this.setPlaying(false);
   }
 
-  next(): void { this.step(1); }
-  prev(): void { this.step(-1); }
+  /**
+   * Neighbouring track in the queue: the playlist the current track was started from, in the order
+   * it was shown. Never wraps and never leaves that playlist; returns false at either end.
+   */
+  next(): boolean { return this.step(1); }
+  prev(): boolean { return this.step(-1); }
 
   seek(sec: number): void {
     this.position.set(sec);

@@ -20,15 +20,20 @@ import { Sidebar } from './components/sidebar';
 export class App {
   private readonly state = inject(PlaybackState);
 
-  /** Left/right arrows rewind/advance by 20% of the current track; space toggles play/pause. */
+  /** Left/right arrows rewind/advance by 20% of the current track; up/down arrows go to the previous/next track; space toggles play/pause. */
   protected onKey(e: KeyboardEvent): void {
-    const arrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-    if (!arrow && e.key !== ' ') return;
+    const seekKey = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+    const trackKey = e.key === 'ArrowUp' || e.key === 'ArrowDown';
+    if (!seekKey && !trackKey && e.key !== ' ') return;
     if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
     // Leave the keys alone while typing (e.g. the playlist filter), and let space press a focused button.
     const t = e.target as HTMLElement | null;
     if (t?.closest('input, textarea, select, [contenteditable]')) return;
-    if (!arrow) {
+    if (trackKey) {
+      if (e.key === 'ArrowDown' ? this.state.next() : this.state.prev()) e.preventDefault();
+      return;
+    }
+    if (!seekKey) {
       if (t?.closest('button, a[href], [role="button"]')) return;
       e.preventDefault(); // don't scroll the page
       if (!e.repeat) this.state.toggle();
