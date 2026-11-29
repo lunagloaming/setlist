@@ -2,8 +2,8 @@
   Setlist's app icon, borrowed from the playbook app: an open book whose pages carry a play triangle, in the app's accent colour.
   No Spotify logo or colours.
   Full-bleed square: iOS and Android round the corners themselves.
-  icon-180.png (the iOS home-screen icon) is made from this file:
-    rsvg-convert -w 180 -h 180 icon.svg -o icon-180.png
+  The PNGs beside it (180 for iOS, 192 and 512 for the web app manifest) are made from this file:
+    for size in 180 192 512; do rsvg-convert -w $size -h $size icon.svg -o icon-$size.png; done
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect width="512" height="512" fill="#121212"/>

@@ -18,6 +18,12 @@ On first visit you're sent to Spotify to approve access. Setlist asks to read yo
 (for copy and move), and play audio in the browser. You're then returned to Setlist, which loads your playlists.
 Your sign-in is kept in the browser, so you don't need to repeat it.
 
+### Installing as an app
+
+Setlist can be added to a home screen or desktop, where it opens in its own window without browser bars. In
+Chrome or Edge, use the install button in the address bar or the menu's **Install** item. In Safari on iOS, use
+Share, then **Add to Home Screen**. It still needs a connection and your Spotify sign-in, as in the browser.
+
 ### The screen
 
 - **Favourites** (top left) are the playlists you can send tracks to. They're numbered 1, 2, 3 and so on.
