@@ -30,7 +30,10 @@ import { PlaylistRow } from './playlist-row';
       </div>
     </section>
     <section class="sources" aria-label="Library">
-      <header>LIBRARY</header>
+      <header class="lib-head">
+        <span>LIBRARY</span>
+        @if (library.busy()) { <span class="spinner" role="status" aria-label="Loading playlists"></span> }
+      </header>
       <input type="search" placeholder="Filter playlists" [value]="filter()"
         (input)="filter.set($any($event.target).value)" />
       <div class="list">
@@ -69,6 +72,10 @@ import { PlaylistRow } from './playlist-row';
     input { background: var(--field); border: 1px solid var(--line); border-radius: 999px; color: inherit;
       padding: 10px 14px; margin: 0 4px 10px; font: inherit; font-size: 13px; outline: none; }
     input:focus { border-color: var(--accent); }
+    .lib-head { display: flex; align-items: center; gap: 8px; }
+    .spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-2);
+      border-top-color: var(--accent); animation: spin .8s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
     .list { overflow-y: auto; flex: 1; }
     .none { color: var(--muted); font-size: 13px; padding: 8px; }
   `,
@@ -93,8 +100,8 @@ export class Sidebar {
     const list = d
       ? this.everything().filter(p => !new Set(d).has(p.id))
       : this.library.sources();
-    // Latest modified first.
-    return [...list].sort((a, b) => b.modified.localeCompare(a.modified));
+    // Latest modified first where known; otherwise keep the order received (sort is stable).
+    return [...list].sort((a, b) => (b.modified ?? '').localeCompare(a.modified ?? ''));
   });
   protected readonly filtered = computed(() =>
     this.librarySources().filter(p => matchesFilter(p.name, this.filter())));

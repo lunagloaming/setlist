@@ -4,10 +4,12 @@ import { By } from '@angular/platform-browser';
 import { SOURCES } from './data/dummy-data';
 import { Sidebar } from './components/sidebar';
 import { appConfig } from './app.config';
+import { MusicLibrary } from './services/music-library';
+import { DummyLibrary } from './services/dummy-library';
 
 describe('App', () => {
   beforeEach(async () => {
-    await TestBed.configureTestingModule({ imports: [App], providers: appConfig.providers }).compileComponents();
+    await TestBed.configureTestingModule({ imports: [App], providers: [...appConfig.providers!, { provide: MusicLibrary, useClass: DummyLibrary }] }).compileComponents();
   });
 
   it('should create the app', () => {
@@ -47,7 +49,7 @@ describe('App', () => {
     await fixture.whenStable();
     const el = fixture.nativeElement as HTMLElement;
     const shown = [...el.querySelectorAll('.sources .title')].map(e => e.textContent?.trim());
-    const expected = [...SOURCES].sort((a, b) => b.modified.localeCompare(a.modified)).map(p => p.name);
+    const expected = [...SOURCES].sort((a, b) => b.modified!.localeCompare(a.modified!)).map(p => p.name);
     expect(shown).toEqual(expected);
   });
 

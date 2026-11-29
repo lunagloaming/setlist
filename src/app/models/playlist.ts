@@ -2,11 +2,13 @@ export interface Playlist {
   id: string;
   name: string;
   owner: string;
-  /** ISO timestamp of last modification. */
-  modified: string;
+  /** ISO timestamp of last modification, when known. */
+  modified?: string;
   /** Placeholder cover colour (real cover URL later). */
   color: string;
   trackIds: string[];
+  /** Number of tracks when trackIds is not populated. */
+  trackCount?: number;
 }
 
 /** Playlist with its tracks resolved. */

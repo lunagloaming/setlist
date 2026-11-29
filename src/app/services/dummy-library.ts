@@ -9,6 +9,7 @@ export class DummyLibrary extends MusicLibrary {
   private readonly byId = new Map(this.all.map(p => [p.id, p]));
   private readonly favouriteIds = signal<string[]>(TARGETS.map(p => p.id));
 
+  readonly busy = signal(false);
   readonly targets = computed<Playlist[]>(() => this.favouriteIds().map(id => this.byId.get(id)!));
   readonly sources = computed<Playlist[]>(() => {
     const fav = new Set(this.favouriteIds());

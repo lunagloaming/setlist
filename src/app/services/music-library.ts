@@ -11,6 +11,8 @@ export abstract class MusicLibrary {
   abstract readonly targets: Signal<Playlist[]>;
   /** Everything else, searchable. */
   abstract readonly sources: Signal<Playlist[]>;
+  /** True while asynchronous API calls are in flight. */
+  abstract readonly busy: Signal<boolean>;
   abstract getPlaylist(id: string): Promise<PlaylistDetail>;
   /** Replace the ordered favourites list with these playlist ids. */
   abstract setFavourites(ids: string[]): void;

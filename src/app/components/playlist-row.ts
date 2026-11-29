@@ -14,8 +14,8 @@ import { Cover } from './cover';
         <span class="title">{{ playlist().name }}</span>
       </div>
       <div class="sub">
-        <span>{{ plural(playlist().trackIds.length, 'track') }}</span>
-        <span>{{ total() }}</span>
+        <span>{{ plural(playlist().trackCount ?? playlist().trackIds.length, 'track') }}</span>
+        @if (durationSec() > 0) { <span>{{ total() }}</span> }
       </div>
     </div>
     @if (action(); as a) {
