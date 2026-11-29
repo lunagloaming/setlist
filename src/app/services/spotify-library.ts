@@ -1,33 +1,15 @@
 import { Injectable, signal, computed } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
+import { TrackStore } from './track-store';
+import {
+  ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, Page, playlistItemsUrl, toCached, toTracks, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+} from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
+import { Track } from '../models/track';
 import { MusicLibrary } from './music-library';
 
-const API = 'https://api.spotify.com/v1';
 const FAVOURITES_KEY = 'setlist.favourites';
-
-interface ApiPlaylist {
-  id: string;
-  snapshot_id: string;
-  name: string;
-  owner?: { display_name?: string; id: string };
-  /** Spotify renamed `tracks` to `items` in newer API versions; accept either. */
-  tracks?: { total: number };
-  items?: { total: number };
-}
-
-interface Page<T> {
-  items: (T | null)[];
-  next: string | null;
-}
-
-/** Stable placeholder cover colour until real artwork is wired in. */
-function colorFor(id: string): string {
-  let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return `hsl(${h % 360} 45% 38%)`;
-}
 
 function loadFavourites(): string[] {
   try {
@@ -53,12 +35,35 @@ export class SpotifyLibrary extends MusicLibrary {
     return this.all().filter(p => !fav.has(p.id));
   });
 
+  /** Latest known snapshot_id per playlist, from the playlist list. */
+  private readonly snapshots = new Map<string, string>();
+  /**
+   * Session-only track cache. An entry is used only while its snapshotId equals the playlist's
+   * current one, so a changed playlist can never be shown from an old copy.
+   */
+  private readonly details = new Map<string, { snapshotId: string; tracks: Promise<Track[]> }>();
+
+  /** Runtime of each playlist whose tracks are known, valid for the stated snapshot. */
+  private readonly runtimes = signal(new Map<string, { snapshotId: string; sec: number }>());
+  readonly durations = computed(() => new Map([...this.runtimes()].map(([id, r]) => [id, r.sec])));
+  private trackWorker: Worker | null = null;
+  private visible: string[] = [];
+  private readonly store: Promise<TrackStore | null> = TrackStore.open().catch(() => null);
+  /** Snapshot of each playlist whose tracks are in the persistent store. */
+  private persisted = new Map<string, string>();
+
   private readonly inFlight = signal(0);
   readonly busy = computed(() => this.inFlight() > 0);
 
   constructor() {
     super();
+    TrackStore.requestPersistence();
     this.loadPlaylists().catch(err => console.warn('Could not refresh playlists', err));
+  }
+
+  setVisible(ids: string[]): void {
+    this.visible = ids;
+    this.trackWorker?.postMessage({ type: 'priority', ids } satisfies TracksWorkerMessage);
   }
 
   setFavourites(ids: string[]): void {
@@ -68,51 +73,235 @@ export class SpotifyLibrary extends MusicLibrary {
 
   async getPlaylist(id: string): Promise<PlaylistDetail> {
     const p = this.all().find(x => x.id === id);
-    if (!p) throw new Error(`Unknown playlist ${id}`);
-    // Tracks are not fetched yet.
-    return { ...p, tracks: [], durationSec: 0 };
+    const snapshotId = this.snapshots.get(id);
+    if (!p || snapshotId === undefined) throw new Error(`Unknown playlist ${id}`);
+    let entry = this.details.get(id);
+    if (entry?.snapshotId !== snapshotId) {
+      const tracks = this.loadTracks(id, snapshotId);
+      entry = { snapshotId, tracks };
+      this.details.set(id, entry);
+      void tracks.then(t => this.recordRuntime(id, snapshotId, t), () => {});
+      // Don't cache failures.
+      tracks.catch(() => { if (this.details.get(id) === entry) this.details.delete(id); });
+    }
+    const tracks = await entry.tracks;
+    return { ...p, trackIds: tracks.map(t => t.id), tracks, durationSec: tracks.reduce((s, t) => s + t.durationSec, 0) };
   }
 
+  /**
+   * Bring the session cache in line with a change just made to a playlist, without a round trip:
+   * `snapshotId` is what Spotify returned for the change. Does nothing if the playlist's tracks
+   * were never loaded (or are still loading); the next view fetches them fresh.
+   */
+  async applyChange(id: string, snapshotId: string, change: (tracks: Track[]) => Track[]): Promise<void> {
+    const entry = this.details.get(id);
+    let next: Promise<Track[]>;
+    if (entry) {
+      next = entry.tracks.then(change);
+    } else {
+      // Not in memory; patch the persisted copy if there is one (still no network).
+      const stored = await this.fromStore(id).catch(() => null);
+      if (!stored) return;
+      next = Promise.resolve(change(stored));
+    }
+    const updated = { snapshotId, tracks: next };
+    this.details.set(id, updated);
+    this.snapshots.set(id, snapshotId);
+    next.then(t => {
+      this.recordRuntime(id, snapshotId, t);
+      this.persist(id, snapshotId, t);
+    }, () => {});
+    next.catch(() => { if (this.details.get(id) === updated) this.details.delete(id); });
+    await next;
+  }
+
+  private async fromStore(id: string): Promise<Track[] | null> {
+    const snapshotId = this.snapshots.get(id);
+    const store = await this.store;
+    return store && snapshotId !== undefined ? store.get(id, snapshotId) : null;
+  }
+
+  private persist(id: string, snapshotId: string, tracks: Track[]): void {
+    void this.store
+      .then(s => s?.put(id, snapshotId, tracks))
+      .then(saved => { if (saved) this.persisted.set(id, snapshotId); })
+      .catch(() => {});
+  }
+
+  /** Persistent store first, then the network (saving the result). */
+  private async loadTracks(id: string, snapshotId: string): Promise<Track[]> {
+    const stored = await this.fromStore(id).catch(() => null);
+    if (stored) return stored;
+    this.trackWorker?.postMessage({ type: 'skip', id } satisfies TracksWorkerMessage);
+    const tracks = await this.fetchTracks(id);
+    this.persist(id, snapshotId, tracks);
+    return tracks;
+  }
+
+  /** Read runtimes of persisted playlists, so they show without any fetch. */
+  private async loadPersisted(): Promise<void> {
+    const metas = await (await this.store)?.meta().catch(() => []) ?? [];
+    this.persisted = new Map(metas.map(m => [m.id, m.snapshotId]));
+    for (const m of metas) this.recordSeconds(m.id, m.snapshotId, m.sec);
+  }
+
+  private async fetchTracks(id: string): Promise<Track[]> {
+    const tracks: Track[] = [];
+    for (let url: string | null = playlistItemsUrl(id); url; ) {
+      const page: Page<ApiPlaylistItem> = await this.get(url);
+      tracks.push(...toTracks(page));
+      url = page.next;
+    }
+    return tracks;
+  }
+
+  /** Publish a fresh playlist list and remember the snapshot ids that decide cache validity. */
+  private setList(records: CachedPlaylist[]): void {
+    this.snapshots.clear();
+    for (const r of records) this.snapshots.set(r.id, r.snapshotId);
+    this.all.set(records.map(r => r.playlist));
+    // Runtimes for a changed snapshot are stale.
+    this.runtimes.update(m => new Map([...m].filter(([id, r]) => this.snapshots.get(id) === r.snapshotId)));
+  }
+
+  private recordRuntime(id: string, snapshotId: string, tracks: Track[]): void {
+    this.recordSeconds(id, snapshotId, tracks.reduce((s, t) => s + t.durationSec, 0));
+  }
+
+  private recordSeconds(id: string, snapshotId: string, sec: number): void {
+    if (this.snapshots.get(id) !== snapshotId) return;
+    this.runtimes.update(m => new Map(m).set(id, { snapshotId, sec }));
+  }
+
+  /**
+   * Once the full list is known, fetch every playlist's tracks in a worker (favourites first,
+   * then in list order), filling the session cache and the runtimes shown in the sidebar.
+   */
+  private async loadAllTracks(): Promise<void> {
+    const store = await this.store;
+    // List is final: drop persisted playlists that are gone or changed, then pick up the rest.
+    await store?.prune(this.snapshots).catch(() => {});
+    await this.loadPersisted();
+    const token = SpotifyAuth.accessToken();
+    if (!token) return;
+    const fav = new Map(this.favouriteIds().map((id, i) => [id, i]));
+    const jobs = [...this.snapshots]
+      .filter(([id, snapshotId]) =>
+        this.details.get(id)?.snapshotId !== snapshotId && this.persisted.get(id) !== snapshotId)
+      .map(([id, snapshotId], i) => ({ id, snapshotId, rank: fav.get(id) ?? fav.size + i }))
+      .sort((a, b) => a.rank - b.rank)
+      .map(({ id, snapshotId }) => ({ id, snapshotId }));
+    if (!jobs.length) return;
+
+    await new Promise<void>(resolve => {
+      const worker = new Worker(new URL('../workers/tracks.worker', import.meta.url), { type: 'module' });
+      this.trackWorker = worker;
+      this.inFlight.update(n => n + 1);
+      const finish = () => {
+        worker.terminate();
+        if (this.trackWorker === worker) this.trackWorker = null;
+        this.inFlight.update(n => n - 1);
+        resolve();
+      };
+      worker.onmessage = ({ data }: MessageEvent<TracksReply>) => {
+        switch (data.type) {
+          case 'tracks': {
+            const { id, snapshotId, sec, tracks } = data;
+            if (this.snapshots.get(id) !== snapshotId) break; // the playlist has moved on
+            this.recordSeconds(id, snapshotId, sec);
+            if (!tracks) {
+              this.persisted.set(id, snapshotId); // read back from IndexedDB when opened
+            } else if (this.details.get(id)?.snapshotId !== snapshotId) {
+              this.details.set(id, { snapshotId, tracks: Promise.resolve(tracks) });
+            }
+            break;
+          }
+          case 'done':
+            finish();
+            break;
+          case 'unauthorized': // token expired mid-run; the next foreground call will refresh it
+            finish();
+            break;
+          case 'error':
+            console.warn('Background track load failed', data.message);
+            finish();
+            break;
+        }
+      };
+      worker.onerror = e => {
+        console.warn('Background track worker failed', e.message);
+        finish();
+      };
+      worker.postMessage({ type: 'start', token, jobs, visible: this.visible } satisfies TracksWorkerMessage);
+    });
+  }
+
+  /**
+   * Foreground: the cache, then the first page (what the user can see) on the main thread.
+   * Background: all remaining pages and the cache write run in a Web Worker.
+   */
   private async loadPlaylists(): Promise<void> {
     this.inFlight.update(n => n + 1);
     try {
       const cache = await PlaylistCache.open();
-      // Show the cached list straight away; it is refreshed below.
+      // Show the cached list straight away; it is replaced once the full list is in.
       const cached = (await cache?.all().catch(() => [])) ?? [];
-      if (cached.length) this.all.set(cached.map(c => c.playlist));
-
-      const fresh: CachedPlaylist[] = [];
-      // Spotify can return the same playlist twice across pages (e.g. offsets shift mid-fetch).
-      const seen = new Set<string>();
-      let url: string | null = `${API}/me/playlists?limit=50`;
-      while (url) {
-        const page: Page<ApiPlaylist> = await this.get(url);
-        for (const p of page.items) {
-          if (!p || seen.has(p.id)) continue;
-          seen.add(p.id);
-          fresh.push({
-            id: p.id,
-            snapshotId: p.snapshot_id,
-            position: fresh.length,
-            playlist: {
-              id: p.id,
-              name: p.name,
-              owner: p.owner?.display_name ?? p.owner?.id ?? '',
-              color: colorFor(p.id),
-              trackIds: [],
-              trackCount: (p.items ?? p.tracks)?.total ?? 0,
-            },
-          });
-        }
-        url = page.next;
-        // With nothing cached, fill the list in as pages arrive.
-        if (!cached.length) this.all.set(fresh.map(f => f.playlist));
+      if (cached.length) {
+        this.setList(cached);
+        void this.loadPersisted();
       }
-      this.all.set(fresh.map(f => f.playlist));
-      await cache?.sync(fresh).catch(err => console.warn('Playlist cache write failed', err));
+
+      const seen = new Set<string>();
+      const firstPage = await this.get<Page<ApiPlaylist>>(FIRST_PAGE_URL);
+      const first = toCached(firstPage, seen);
+      if (!cached.length) this.setList(first);
+      if (!firstPage.next) {
+        this.setList(first);
+        await cache?.sync(first).catch(err => console.warn('Playlist cache write failed', err));
+        void this.loadAllTracks().catch(err => console.warn('Background track load failed', err));
+        return;
+      }
+
+      const token = SpotifyAuth.accessToken();
+      if (!token) throw new Error('No access token for background load');
+      await this.loadRest(token, firstPage.next, first, !cached.length);
+      void this.loadAllTracks().catch(err => console.warn('Background track load failed', err));
     } finally {
       this.inFlight.update(n => n - 1);
     }
+  }
+
+  private loadRest(token: string, next: string, first: CachedPlaylist[], progressive: boolean): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('../workers/playlists.worker', import.meta.url), { type: 'module' });
+      const fresh = [...first];
+      const finish = (fn: () => void) => {
+        worker.terminate();
+        fn();
+      };
+      worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
+        switch (data.type) {
+          case 'page':
+            fresh.push(...data.items);
+            // With nothing cached, fill the list in as pages arrive.
+            if (progressive) this.setList(fresh);
+            break;
+          case 'done':
+            this.setList(fresh);
+            finish(resolve);
+            break;
+          case 'unauthorized':
+            SpotifyAuth.clear();
+            void SpotifyAuth.login();
+            break; // the page is navigating away
+          case 'error':
+            finish(() => reject(new Error(data.message)));
+            break;
+        }
+      };
+      worker.onerror = e => finish(() => reject(new Error(e.message)));
+      worker.postMessage({ token, next, first } satisfies WorkerStart);
+    });
   }
 
   private async get<T>(url: string): Promise<T> {

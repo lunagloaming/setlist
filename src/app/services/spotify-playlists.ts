@@ -1,0 +1,130 @@
+import { Playlist } from '../models/playlist';
+import { Track } from '../models/track';
+import { CachedPlaylist } from './playlist-cache';
+
+export const API = 'https://api.spotify.com/v1';
+export const FIRST_PAGE_URL = `${API}/me/playlists?limit=50`;
+
+export interface ApiPlaylist {
+  id: string;
+  snapshot_id: string;
+  name: string;
+  owner?: { display_name?: string; id: string };
+  /** Spotify returns these in descending order by size; dimensions may be null. */
+  images?: { url: string; width: number | null; height: number | null }[] | null;
+  /** Spotify renamed `tracks` to `items` in newer API versions; accept either. */
+  tracks?: { total: number };
+  items?: { total: number };
+}
+
+export interface Page<T> {
+  items: (T | null)[];
+  next: string | null;
+}
+
+/** Smallest image that still covers a 40px thumbnail at 2x (images are sorted largest first). */
+export function thumbnail(images: ApiPlaylist['images']): string | undefined {
+  if (!images?.length) return undefined;
+  for (let i = images.length - 1; i >= 0; i--) {
+    if ((images[i].width ?? Infinity) >= 80) return images[i].url;
+  }
+  return images[0].url; // all smaller than 80px: take the largest
+}
+
+/** Stable placeholder cover colour until the image arrives (or if there is none). */
+export function colorFor(id: string): string {
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `hsl(${h % 360} 45% 38%)`;
+}
+
+/**
+ * Convert one API page into cache records, skipping nulls and anything in `seen`
+ * (Spotify can return the same playlist twice across pages when offsets shift mid-fetch).
+ * `seen` is updated; `position` continues from `seen.size`.
+ */
+export function toCached(page: Page<ApiPlaylist>, seen: Set<string>): CachedPlaylist[] {
+  const out: CachedPlaylist[] = [];
+  for (const p of page.items) {
+    if (!p || seen.has(p.id)) continue;
+    const playlist: Playlist = {
+      id: p.id,
+      name: p.name,
+      owner: p.owner?.display_name ?? p.owner?.id ?? '',
+      color: colorFor(p.id),
+      imageUrl: thumbnail(p.images),
+      largeImageUrl: p.images?.[0]?.url, // Spotify lists images largest first
+      trackIds: [],
+      trackCount: (p.items ?? p.tracks)?.total ?? 0,
+    };
+    out.push({ id: p.id, snapshotId: p.snapshot_id, position: seen.size, playlist });
+    seen.add(p.id);
+  }
+  return out;
+}
+
+/** Messages between SpotifyLibrary and the background playlist worker. */
+export interface WorkerStart {
+  token: string;
+  /** URL of the page after the first one, or null if there is none. */
+  next: string | null;
+  /** Records from the first page, already shown by the UI. */
+  first: CachedPlaylist[];
+}
+export type WorkerReply =
+  | { type: 'page'; items: CachedPlaylist[] }
+  | { type: 'done' }
+  | { type: 'unauthorized' }
+  | { type: 'error'; message: string };
+
+export interface ApiTrack {
+  id: string | null;
+  name: string;
+  duration_ms: number;
+  artists?: { name: string }[];
+  album?: { name: string; images?: ApiPlaylist['images'] };
+  type?: string;
+}
+/** Spotify renamed the playlist item's `track` field to `item`; accept either. */
+export interface ApiPlaylistItem {
+  item?: ApiTrack | null;
+  track?: ApiTrack | null;
+}
+
+export function playlistItemsUrl(id: string): string {
+  return `${API}/playlists/${encodeURIComponent(id)}/items?limit=100&additional_types=track&market=from_token`;
+}
+
+/** Convert one page of playlist items to tracks, skipping nulls (deleted/unavailable entries) and episodes. */
+export function toTracks(page: Page<ApiPlaylistItem>): Track[] {
+  const out: Track[] = [];
+  for (const entry of page.items) {
+    const t = entry?.item ?? entry?.track;
+    if (!t || (t.type && t.type !== 'track')) continue;
+    const id = t.id ?? `local:${t.name}`; // local files have no id
+    out.push({
+      id,
+      title: t.name,
+      artists: (t.artists ?? []).map(a => a.name).join(', '),
+      album: t.album?.name ?? '',
+      durationSec: Math.round(t.duration_ms / 1000),
+      color: colorFor(id),
+      imageUrl: thumbnail(t.album?.images),
+    });
+  }
+  return out;
+}
+
+/** Messages for the background track worker. */
+export type TracksWorkerMessage =
+  | { type: 'start'; token: string; jobs: { id: string; snapshotId: string }[]; visible: string[] }
+  /** Playlists currently on screen, most important first; they are loaded before the rest. */
+  | { type: 'priority'; ids: string[] }
+  /** The main thread is fetching this playlist itself; no need to do it again. */
+  | { type: 'skip'; id: string };
+export type TracksReply =
+  /** `tracks` is present only when the worker could not persist them (so the main thread must keep them). */
+  | { type: 'tracks'; id: string; snapshotId: string; sec: number; tracks?: Track[] }
+  | { type: 'done' }
+  | { type: 'unauthorized' }
+  | { type: 'error'; message: string };

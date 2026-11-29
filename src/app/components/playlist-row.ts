@@ -7,7 +7,7 @@ import { Cover } from './cover';
   selector: 'app-playlist-row',
   imports: [Cover],
   template: `
-    <app-cover [color]="playlist().color" [size]="40" />
+    <app-cover [color]="playlist().color" [src]="playlist().imageUrl" [size]="40" />
     <div class="text">
       <div class="name">
         @if (number(); as n) { <span class="badge">{{ n }}</span> }

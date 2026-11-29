@@ -1,7 +1,6 @@
 import { Playlist } from '../models/playlist';
 
-const DB_NAME = 'setlist';
-const STORE = 'playlists';
+import { done, openDb, STORE_PLAYLISTS as STORE, wrap } from './db';
 
 /** One cached playlist. Primary key is `id` (the Spotify playlist id) alone. */
 export interface CachedPlaylist {
@@ -13,33 +12,13 @@ export interface CachedPlaylist {
   playlist: Playlist;
 }
 
-function wrap<T>(req: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-function done(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  });
-}
-
 export class PlaylistCache {
   private constructor(private readonly db: IDBDatabase) {}
 
   /** Returns null if IndexedDB is unavailable; callers then simply run uncached. */
   static async open(): Promise<PlaylistCache | null> {
-    try {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' });
-      return new PlaylistCache(await wrap(req));
-    } catch {
-      return null;
-    }
+    const db = await openDb();
+    return db ? new PlaylistCache(db) : null;
   }
 
   /** All cached playlists, in received order. */

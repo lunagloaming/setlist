@@ -6,6 +6,10 @@ export interface Playlist {
   modified?: string;
   /** Placeholder cover colour (real cover URL later). */
   color: string;
+  /** Cover image URL, when the source provides one. */
+  imageUrl?: string;
+  /** Largest cover image, for the playlist header; absent in entries cached before this was stored. */
+  largeImageUrl?: string;
   trackIds: string[];
   /** Number of tracks when trackIds is not populated. */
   trackCount?: number;

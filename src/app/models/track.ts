@@ -3,14 +3,17 @@ export interface Track {
   title: string;
   artists: string;
   album: string;
-  bpm: number;
+  /** Audio analysis is not available from Spotify any more; absent for Spotify tracks. */
+  bpm?: number;
   /** Camelot notation, e.g. "8A" */
-  key: string;
+  key?: string;
   /** 0..1 */
-  energy: number;
+  energy?: number;
   /** 0..1 */
-  valence: number;
+  valence?: number;
   durationSec: number;
   /** Placeholder artwork colour (real artwork URL later). */
   color: string;
+  /** Artwork URL, when the source provides one. */
+  imageUrl?: string;
 }

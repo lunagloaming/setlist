@@ -1,0 +1,143 @@
+import { Track } from '../models/track';
+import { colorFor } from './spotify-playlists';
+import { done, openDb, STORE_META, STORE_TRACKS, wrap } from './db';
+
+/**
+ * Persistent track cache in IndexedDB, built to stay well inside browser storage limits:
+ *  - compact rows (colour is derived, common image URL prefix dropped),
+ *  - a hard byte budget (a fraction of the origin's quota, capped), with least-recently-used
+ *    playlists evicted to stay under it,
+ *  - quota errors are survivable: evict, retry once, then give up quietly.
+ * Everything here is an optimisation; every failure just means "not cached".
+ */
+
+const IMAGE_PREFIX = 'https://i.scdn.co/image/';
+const MAX_BUDGET = 64 * 1024 * 1024;
+const FALLBACK_BUDGET = 32 * 1024 * 1024;
+const QUOTA_FRACTION = 0.1;
+/** Don't add to a nearly full origin, whatever our own share is. */
+const FULL_ORIGIN = 0.8;
+
+type Row = [id: string, title: string, artists: string, album: string, sec: number, img?: string];
+
+export interface TrackMeta {
+  id: string;
+  snapshotId: string;
+  /** Total runtime in seconds. */
+  sec: number;
+  /** Approximate stored size. */
+  bytes: number;
+  lastUsed: number;
+}
+interface TrackRecord { id: string; rows: Row[] }
+
+function encode(tracks: Track[]): { rows: Row[]; bytes: number } {
+  let bytes = 0;
+  const rows = tracks.map((t): Row => {
+    const img = t.imageUrl?.startsWith(IMAGE_PREFIX) ? t.imageUrl.slice(IMAGE_PREFIX.length) : t.imageUrl;
+    const row: Row = img ? [t.id, t.title, t.artists, t.album, t.durationSec, img] : [t.id, t.title, t.artists, t.album, t.durationSec];
+    bytes += 24 + t.id.length + t.title.length + t.artists.length + t.album.length + (img?.length ?? 0);
+    return row;
+  });
+  return { rows, bytes };
+}
+
+function decode(rows: Row[]): Track[] {
+  return rows.map(([id, title, artists, album, durationSec, img]) => ({
+    id, title, artists, album, durationSec, color: colorFor(id),
+    imageUrl: img === undefined ? undefined : img.startsWith('http') ? img : IMAGE_PREFIX + img,
+  }));
+}
+
+async function budget(): Promise<number> {
+  try {
+    const e = await navigator.storage?.estimate?.();
+    if (e?.quota) {
+      if (e.usage && e.usage / e.quota > FULL_ORIGIN) return 0;
+      return Math.min(MAX_BUDGET, Math.floor(e.quota * QUOTA_FRACTION));
+    }
+  } catch { /* fall through */ }
+  return FALLBACK_BUDGET;
+}
+
+export class TrackStore {
+  private constructor(private readonly db: IDBDatabase, private readonly limit: number) {}
+
+  /** Null if IndexedDB is unavailable or the origin has no room to spare. */
+  static async open(): Promise<TrackStore | null> {
+    const [db, limit] = await Promise.all([openDb(), budget()]);
+    return db && limit > 0 ? new TrackStore(db, limit) : null;
+  }
+
+  /** Ask the browser not to evict the origin's storage under pressure. Best effort; main thread only. */
+  static requestPersistence(): void {
+    void navigator.storage?.persist?.().catch(() => {});
+  }
+
+  async meta(): Promise<TrackMeta[]> {
+    return wrap(this.db.transaction(STORE_META).objectStore(STORE_META).getAll() as IDBRequest<TrackMeta[]>);
+  }
+
+  /** The cached tracks, only if they are for exactly this snapshot. Marks the entry as recently used. */
+  async get(id: string, snapshotId: string): Promise<Track[] | null> {
+    const tx = this.db.transaction([STORE_META, STORE_TRACKS], 'readwrite');
+    const metas = tx.objectStore(STORE_META);
+    const meta = await wrap(metas.get(id) as IDBRequest<TrackMeta | undefined>);
+    if (meta?.snapshotId !== snapshotId) return null;
+    const rec = await wrap(tx.objectStore(STORE_TRACKS).get(id) as IDBRequest<TrackRecord | undefined>);
+    if (!rec) return null;
+    metas.put({ ...meta, lastUsed: Date.now() });
+    return decode(rec.rows);
+  }
+
+  /** Store (replacing any older copy). Returns whether it was stored. */
+  async put(id: string, snapshotId: string, tracks: Track[]): Promise<boolean> {
+    const { rows, bytes } = encode(tracks);
+    if (bytes > this.limit) return false;
+    const meta: TrackMeta = {
+      id, snapshotId, bytes, lastUsed: Date.now(), sec: tracks.reduce((s, t) => s + t.durationSec, 0),
+    };
+    for (const evictAll of [false, true]) {
+      try {
+        await this.write(meta, rows, evictAll);
+        return true;
+      } catch (err) {
+        // Only a full disk is worth retrying (after making room); anything else, give up.
+        if ((err as DOMException | undefined)?.name !== 'QuotaExceededError') return false;
+      }
+    }
+    return false;
+  }
+
+  /** Drop everything that is not a current playlist at its current snapshot. */
+  async prune(valid: ReadonlyMap<string, string>): Promise<void> {
+    const tx = this.db.transaction([STORE_META, STORE_TRACKS], 'readwrite');
+    const metas = await wrap(tx.objectStore(STORE_META).getAll() as IDBRequest<TrackMeta[]>);
+    for (const m of metas) if (valid.get(m.id) !== m.snapshotId) this.remove(tx, m.id);
+    await done(tx);
+  }
+
+  private remove(tx: IDBTransaction, id: string): void {
+    tx.objectStore(STORE_META).delete(id);
+    tx.objectStore(STORE_TRACKS).delete(id);
+  }
+
+  /** One transaction: evict least-recently-used entries until the new one fits, then store it. */
+  private async write(meta: TrackMeta, rows: Row[], evictHalf: boolean): Promise<void> {
+    const tx = this.db.transaction([STORE_META, STORE_TRACKS], 'readwrite');
+    const others = (await wrap(tx.objectStore(STORE_META).getAll() as IDBRequest<TrackMeta[]>))
+      .filter(m => m.id !== meta.id)
+      .sort((a, b) => a.lastUsed - b.lastUsed);
+    let total = meta.bytes + others.reduce((s, m) => s + m.bytes, 0);
+    let evict = evictHalf ? Math.ceil(others.length / 2) : 0;
+    for (const m of others) {
+      if (total <= this.limit && evict <= 0) break;
+      this.remove(tx, m.id);
+      total -= m.bytes;
+      evict--;
+    }
+    tx.objectStore(STORE_META).put(meta);
+    tx.objectStore(STORE_TRACKS).put({ id: meta.id, rows } satisfies TrackRecord);
+    await done(tx);
+  }
+}

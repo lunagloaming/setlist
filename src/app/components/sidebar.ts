@@ -2,14 +2,14 @@ import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList, moveItemInArray } fro
 import { Component, computed, inject, signal } from '@angular/core';
 import { PlaybackState } from '../services/playback-state';
 import { MusicLibrary } from '../services/music-library';
-import { TRACK_POOL } from '../data/dummy-data';
 import { matchesFilter } from '../util/format';
 import { Playlist } from '../models/playlist';
+import { InView } from './in-view';
 import { PlaylistRow } from './playlist-row';
 
 @Component({
   selector: 'app-sidebar',
-  imports: [PlaylistRow, CdkDropList, CdkDrag, CdkDragHandle],
+  imports: [PlaylistRow, InView, CdkDropList, CdkDrag, CdkDragHandle],
   template: `
     <section class="targets" aria-label="Favourites">
       <header class="fav-head">
@@ -22,9 +22,10 @@ import { PlaylistRow } from './playlist-row';
             @if (editing()) {
               <span class="grip" cdkDragHandle aria-label="Drag to reorder" title="Drag to reorder">⠿</span>
             }
-            <app-playlist-row [playlist]="p" [number]="i + 1" [durationSec]="duration(p.trackIds)"
+            <app-playlist-row [playlist]="p" [number]="i + 1" [durationSec]="library.durations().get(p.id) ?? 0"
               [action]="editing() ? 'remove' : null" (actionClick)="unfavourite(p.id)"
-              [class.selected]="state.selectedId() === p.id" (click)="state.select(p.id)" />
+              [class.selected]="state.selectedId() === p.id" (click)="state.select(p.id)"
+              appInView (inViewChange)="seen(p.id, $event)" />
           </div>
         }
       </div>
@@ -38,9 +39,10 @@ import { PlaylistRow } from './playlist-row';
         (input)="filter.set($any($event.target).value)" />
       <div class="list">
         @for (p of filtered(); track p.id) {
-          <app-playlist-row [playlist]="p" [durationSec]="duration(p.trackIds)"
+          <app-playlist-row [playlist]="p" [durationSec]="library.durations().get(p.id) ?? 0"
             [action]="editing() ? 'add' : null" (actionClick)="favourite(p.id)"
-            [class.selected]="state.selectedId() === p.id" (click)="state.select(p.id)" />
+            [class.selected]="state.selectedId() === p.id" (click)="state.select(p.id)"
+              appInView (inViewChange)="seen(p.id, $event)" />
         } @empty {
           <p class="none">No playlists match.</p>
         }
@@ -124,11 +126,18 @@ export class Sidebar {
       return next;
     });
   }
+  private readonly onScreen = new Set<string>();
+  private reportTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Row scrolled into/out of view; tell the library once scrolling settles. */
+  protected seen(id: string, visible: boolean): void {
+    if (visible) this.onScreen.add(id); else this.onScreen.delete(id);
+    clearTimeout(this.reportTimer);
+    this.reportTimer = setTimeout(() => {
+      const ordered = [...this.favourites(), ...this.filtered()].map(p => p.id).filter(i => this.onScreen.has(i));
+      this.library.setVisible(ordered);
+    }, 120);
+  }
+
   protected unfavourite(id: string): void { this.draft.update(d => d?.filter(x => x !== id) ?? null); }
   protected favourite(id: string): void { this.draft.update(d => (d ? [...d, id] : null)); }
-
-  private readonly durations = new Map(TRACK_POOL.map(t => [t.id, t.durationSec]));
-  protected duration(ids: string[]): number {
-    return ids.reduce((s, id) => s + (this.durations.get(id) ?? 0), 0);
-  }
 }
