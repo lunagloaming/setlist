@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { Directive, ElementRef, OnDestroy, inject, output } from '@angular/core';
 
 /** Emits true/false as the host element enters or leaves the visible part of its scroll container. */

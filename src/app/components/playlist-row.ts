@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { Component, computed, input, output } from '@angular/core';
 import { Playlist } from '../models/playlist';
 import { formatTotal, plural } from '../util/format';

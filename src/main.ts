@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { bootstrapApplication } from '@angular/platform-browser';
 import { appConfig } from './app/app.config';
 import { App } from './app/app';

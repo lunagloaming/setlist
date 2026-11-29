@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 /// <reference lib="webworker" />
 import {
   ApiAudioFeatures, AUDIO_FEATURES_URL, FeatureRecord, FeaturesReply, FeaturesRequest, FEATURES_BATCH, toFeatures,

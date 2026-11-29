@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { TestBed } from '@angular/core/testing';
 import { App } from './app';
 import { By } from '@angular/platform-browser';

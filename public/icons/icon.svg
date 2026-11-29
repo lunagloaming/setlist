@@ -1,0 +1,15 @@
+<!--
+  Setlist's app icon, borrowed from the playbook app: an open book whose pages carry a play triangle, in the app's accent colour.
+  No Spotify logo or colours.
+  Full-bleed square: iOS and Android round the corners themselves.
+  icon-180.png (the iOS home-screen icon) is made from this file:
+    rsvg-convert -w 180 -h 180 icon.svg -o icon-180.png
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#121212"/>
+  <!-- Two pages, meeting at the spine. -->
+  <path d="M256 150 C206 116 136 110 84 124 V384 C136 370 206 376 256 410 Z" fill="#a78bfa"/>
+  <path d="M256 150 C306 116 376 110 428 124 V384 C376 370 306 376 256 410 Z" fill="#c4b5fd"/>
+  <!-- The play triangle, across the spine. -->
+  <path d="M216 196 L326 268 L216 340 Z" fill="#121212"/>
+</svg>

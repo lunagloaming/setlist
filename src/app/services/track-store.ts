@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { Track } from '../models/track';
 import { colorFor, FeatureRecord, latestAdded } from './spotify-playlists';
 import { done, openDb, STORE_FEATURES, STORE_META, STORE_TRACKS, wrap } from './db';

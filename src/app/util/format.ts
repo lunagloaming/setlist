@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 /** 187 -> "3:07" */
 export function formatClock(sec: number): string {
   const s = Math.max(0, Math.round(sec));

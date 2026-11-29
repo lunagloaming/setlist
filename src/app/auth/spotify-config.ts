@@ -1,4 +1,8 @@
-/** Public by design in the PKCE flow (no client secret). Shared with ../broadcast-daemons. */
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
+/** Public by design in the PKCE flow (there is no client secret). Register your own Spotify app and use its ID. */
 export const SPOTIFY_CLIENT_ID = 'c9fa59eaec3b4303a24e33c5e5c1d8d3';
 
 /** Must exactly match a Redirect URI registered for the client id in Spotify's dashboard. */

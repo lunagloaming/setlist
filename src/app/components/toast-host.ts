@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { Component, inject } from '@angular/core';
 import { Toasts } from '../services/toasts';
 

@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { formatClock, formatTotal, matchesFilter } from './format';
 
 describe('format helpers', () => {

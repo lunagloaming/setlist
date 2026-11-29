@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { computed, Injectable, signal } from '@angular/core';
 import { SOURCES, TARGETS, TRACK_POOL } from '../data/dummy-data';
 import { Playlist, PlaylistDetail } from '../models/playlist';

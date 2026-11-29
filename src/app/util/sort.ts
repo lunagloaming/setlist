@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { Track } from '../models/track';
 
 export type SortKey = 'title' | 'album' | 'bpm' | 'key' | 'mood' | 'duration';

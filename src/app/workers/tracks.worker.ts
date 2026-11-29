@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 /// <reference lib="webworker" />
 import { ApiPlaylistItem, latestAdded, Page, playlistItemsUrl, toTracks, TracksReply, TracksWorkerMessage } from '../services/spotify-playlists';
 import { TrackStore } from '../services/track-store';

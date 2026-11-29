@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 import { Component, inject } from '@angular/core';
 import { PlaybackState } from './services/playback-state';
 import { TrackActions } from './services/track-actions';

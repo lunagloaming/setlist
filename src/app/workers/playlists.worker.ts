@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 /// <reference lib="webworker" />
 import { PlaylistCache, CachedPlaylist } from '../services/playlist-cache';
 import { ApiPlaylist, Page, toCached, WorkerReply, WorkerStart } from '../services/spotify-playlists';

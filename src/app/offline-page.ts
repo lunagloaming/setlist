@@ -1,3 +1,7 @@
+/*
+ * Copyright © 2026 Luna Gloaming
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ */
 /**
  * Plain-DOM "offline" page, shown before Angular bootstraps. Calls `retry` when the
  * browser reports it is back online or the user presses the button.
