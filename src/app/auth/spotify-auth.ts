@@ -105,10 +105,15 @@ export const SpotifyAuth = {
   async refresh(): Promise<boolean> {
     const t = load();
     if (!t?.refreshToken) return false;
-    const res = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken });
-    if (!res.ok) return false;
-    save(await res.json(), t);
-    return true;
+    try {
+      const res = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken });
+      if (!res.ok) return false;
+      save(await res.json(), t);
+      return true;
+    } catch {
+      // Network failure: treat like a rejected refresh so callers fall through to login.
+      return false;
+    }
   },
 
   /**
