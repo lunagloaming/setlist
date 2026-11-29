@@ -1,0 +1,29 @@
+import { computed, Injectable, signal } from '@angular/core';
+import { SOURCES, TARGETS, TRACK_POOL } from '../data/dummy-data';
+import { Playlist, PlaylistDetail } from '../models/playlist';
+import { MusicLibrary } from './music-library';
+
+@Injectable()
+export class DummyLibrary extends MusicLibrary {
+  private readonly all = [...TARGETS, ...SOURCES];
+  private readonly byId = new Map(this.all.map(p => [p.id, p]));
+  private readonly favouriteIds = signal<string[]>(TARGETS.map(p => p.id));
+
+  readonly targets = computed<Playlist[]>(() => this.favouriteIds().map(id => this.byId.get(id)!));
+  readonly sources = computed<Playlist[]>(() => {
+    const fav = new Set(this.favouriteIds());
+    return this.all.filter(p => !fav.has(p.id));
+  });
+
+  setFavourites(ids: string[]): void {
+    this.favouriteIds.set(ids.filter(id => this.byId.has(id)));
+  }
+
+  async getPlaylist(id: string): Promise<PlaylistDetail> {
+    const p = this.byId.get(id);
+    if (!p) throw new Error(`Unknown playlist ${id}`);
+    const pool = new Map(TRACK_POOL.map(t => [t.id, t]));
+    const tracks = p.trackIds.map(i => pool.get(i)!);
+    return { ...p, tracks, durationSec: tracks.reduce((s, t) => s + t.durationSec, 0) };
+  }
+}
