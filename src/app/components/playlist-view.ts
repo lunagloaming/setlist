@@ -54,11 +54,11 @@ import { TrackTable } from './track-table';
     .buttons { display: flex; gap: 14px; align-items: center; padding: 28px 20px 18px; }
     .play { width: 48px; height: 48px; border-radius: 50%; border: 0; background: var(--accent);
       color: #fff; font-size: 18px; cursor: pointer; }
-    .hidden-menu { position: relative; }
+    .hidden-menu { position: relative; margin-left: auto; }
     .pill { background: none; border: 1px solid var(--line-2); border-radius: 999px; padding: 6px 14px;
       color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer; }
     .pill:hover, .pill[aria-expanded="true"] { color: var(--text); border-color: var(--text-2); }
-    .menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 10; min-width: 220px; padding: 4px;
+    .menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; min-width: 220px; padding: 4px;
       background: #282830; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
     .menu button { display: flex; width: 100%; align-items: center; background: none; border: 0; border-radius: 4px;
       padding: 9px 10px; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
