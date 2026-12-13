@@ -2,7 +2,7 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Component, computed, effect, inject, input, untracked } from '@angular/core';
+import { Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, untracked, viewChild } from '@angular/core';
 import { Track } from '../models/track';
 import { MusicLibrary } from '../services/music-library';
 import { PlaybackState } from '../services/playback-state';
@@ -10,6 +10,11 @@ import { formatClock } from '../util/format';
 import { SortKey, sortTracks } from '../util/sort';
 import { Cover } from './cover';
 import { InView } from './in-view';
+
+/** Height of a track row in pixels (kept in step with the stylesheet below). */
+const ROW_HEIGHT = 47;
+/** A track that starts playing is scrolled to this row on screen (0-based: the 4th). */
+const PLAYING_ROW = 3;
 
 @Component({
   selector: 'app-track-table',
@@ -25,7 +30,7 @@ import { InView } from './in-view';
         (click)="state.cycleSort('mood')" [attr.aria-sort]="aria('mood')">Energy / valence{{ arrow('mood') }}</button>
       <button class="h dur" (click)="state.cycleSort('duration')" [attr.aria-sort]="aria('duration')">Duration{{ arrow('duration') }}</button>
     </div>
-    <div class="body">
+    <div class="body" #body>
       @for (t of sorted(); track $index; let i = $index) {
         @let f = library.features().get(t.id);
         @let bpm = f?.bpm ?? t.bpm;
@@ -98,6 +103,8 @@ export class TrackTable {
   /** Indexes of the rows currently on screen (rows are reused as the track list changes). */
   private readonly onScreen = new Set<number>();
   private reportTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly body = viewChild.required<ElementRef<HTMLElement>>('body');
+  private readonly injector = inject(Injector);
 
   /** The tracks in displayed order: the playlist's own order, or sorted by a column. */
   protected readonly sorted = computed(() => {
@@ -117,6 +124,20 @@ export class TrackTable {
     });
     // The player follows what is displayed (see PlaybackState.setDisplayed).
     effect(() => this.state.setDisplayed(this.state.selected()?.id ?? null, this.sorted()));
+    // A track that starts playing is brought to the 4th row on screen (the browser stops at the list's ends).
+    // Once per track: if its playlist is still loading (as after a refresh), as soon as it shows up.
+    const playingId = computed(() => this.state.current()?.id);
+    let scrolledTo: string | undefined;
+    effect(() => {
+      const id = playingId();
+      if (!id || id === scrolledTo) return;
+      const i = this.sorted().findIndex(t => t.id === id);
+      if (i < 0) return;
+      scrolledTo = id;
+      afterNextRender(() => {
+        this.body().nativeElement.scrollTo({ top: (i - PLAYING_ROW) * ROW_HEIGHT, behavior: 'smooth' });
+      }, { injector: this.injector });
+    });
   }
 
   protected arrow(key: SortKey): string {
