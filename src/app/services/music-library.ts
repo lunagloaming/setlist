@@ -6,6 +6,14 @@ import { Signal } from '@angular/core';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
 import { TrackFeatures } from './spotify-playlists';
+import { Move } from '../util/emotionify';
+
+/** How a long reorder is getting on: moves done of total, and any rate-limit wait (seconds). */
+export interface ReorderProgress {
+  done: number;
+  total: number;
+  waitSec?: number;
+}
 
 /**
  * Seam between the UI and wherever music data lives. The dummy
@@ -38,6 +46,18 @@ export abstract class MusicLibrary {
   async refreshIfChanged(_id: string): Promise<boolean> {
     return false;
   }
+  /**
+   * Energy/valence (and the rest) for every one of these tracks that has them, loading whatever is
+   * missing now rather than in the background. Rejects if the source can't provide them at all.
+   */
+  abstract ensureFeatures(ids: string[]): Promise<ReadonlyMap<string, TrackFeatures>>;
+  /** A playlist's tracks in the source's own order, hidden ones included (positions match the source). */
+  abstract trackList(id: string): Promise<Track[]>;
+  /**
+   * Rearrange a playlist with single-track moves, one request at a time (see util/emotionify
+   * reorderMoves for the index conventions). `progress` hears how many are done, and about waits.
+   */
+  abstract reorderTracks(playlistId: string, moves: Move[], progress?: (p: ReorderProgress) => void): Promise<void>;
   /** Index of the first occurrence of a track in a playlist's own order, or -1. */
   abstract trackPosition(playlistId: string, trackId: string): Promise<number>;
   /** Append a track to the end of a playlist; resolves to the index it was added at. */

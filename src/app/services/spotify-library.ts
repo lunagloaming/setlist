@@ -6,20 +6,34 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  API, ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  API, ApiAudioFeatures, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
-import { MusicLibrary } from './music-library';
+import { MusicLibrary, ReorderProgress } from './music-library';
+import { Move } from '../util/emotionify';
 import { Toasts } from './toasts';
 import { HiddenTracks } from './hidden-tracks';
 
 const FAVOURITES_KEY = 'setlist.favourites';
 
+/**
+ * Long runs of requests (a playlist reorder, loading every track's features) are paced: one at a
+ * time, at least this many ms apart; slower once Spotify has rate-limited us during the run.
+ */
+const PACE_MS = 250;
+const PACE_SLOW_MS = 1000;
+/** On a 429 without a readable Retry-After, wait 1, 2, 4, ... seconds, at most this long. */
+const MAX_RATE_LIMIT_WAIT_SEC = 60;
+/** Give up on a request after this many 429s in a row. */
+const MAX_RATE_LIMIT_RETRIES = 6;
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 /** A Spotify Web API request that came back with an error status. */
 export class SpotifyApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly retryAfterSec?: number) {
     super(message);
   }
 }
@@ -269,6 +283,69 @@ export class SpotifyLibrary extends MusicLibrary {
         .catch(err => console.warn('Playlist cache write failed', err));
     }
     return true;
+  }
+
+  async ensureFeatures(ids: string[]): Promise<ReadonlyMap<string, TrackFeatures>> {
+    const want = [...new Set(ids)].filter(id => !id.startsWith('local:'));
+    const missing = () => want.filter(id => !this.features().has(id) && !this.noFeatures.has(id));
+    let todo = missing();
+    if (todo.length) {
+      this.applyFeatures(await (await this.store)?.getFeatures(todo).catch(() => []) ?? []);
+      for (const id of todo) this.featuresChecked.add(id);
+      todo = missing();
+    }
+    const unavailable = () => new Error("Spotify isn't providing energy/valence data to this app");
+    if (todo.length && this.featuresUnavailable) throw unavailable();
+    for (let i = 0; i < todo.length; i += FEATURES_BATCH) {
+      const batch = todo.slice(i, i + FEATURES_BATCH);
+      let body: { audio_features: (ApiAudioFeatures | null)[] };
+      try {
+        body = await this.paced(`${AUDIO_FEATURES_URL}?ids=${batch.join(',')}`);
+      } catch (err) {
+        if (err instanceof SpotifyApiError && err.status === 403) {
+          this.featuresUnavailable = true;
+          throw unavailable();
+        }
+        throw err;
+      }
+      // Results are in request order; null where Spotify has nothing.
+      const records: FeatureRecord[] = batch.map((id, j) => {
+        const a = body.audio_features?.[j];
+        return a ? { id, f: toFeatures(a) } : { id };
+      });
+      this.applyFeatures(records);
+      void (await this.store)?.putFeatures(records).catch(() => {});
+    }
+    const all = this.features();
+    return new Map(want.flatMap(id => { const f = all.get(id); return f ? [[id, f] as const] : []; }));
+  }
+
+  trackList(id: string): Promise<Track[]> {
+    return this.allTracks(id);
+  }
+
+  async reorderTracks(playlistId: string, moves: Move[], progress?: (p: ReorderProgress) => void): Promise<void> {
+    if (!moves.length) return;
+    this.paceMs = PACE_MS;
+    const tracks = [...(await this.allTracks(playlistId))];
+    let snapshot = this.snapshots.get(playlistId);
+    const total = moves.length;
+    let done = 0;
+    try {
+      for (const m of moves) {
+        const r = await this.paced<{ snapshot_id: string }>(itemsUrl(playlistId), {
+          method: 'PUT',
+          body: { range_start: m.rangeStart, insert_before: m.insertBefore, range_length: 1, ...(snapshot && { snapshot_id: snapshot }) },
+        }, waitSec => progress?.({ done, total, waitSec }));
+        snapshot = r.snapshot_id;
+        const [t] = tracks.splice(m.rangeStart, 1);
+        tracks.splice(m.insertBefore > m.rangeStart ? m.insertBefore - 1 : m.insertBefore, 0, t);
+        progress?.({ done: ++done, total });
+      }
+    } finally {
+      // Whatever got done is on Spotify now: keep our copy in step, even after a failure part-way.
+      if (done && snapshot) await this.applyChange(playlistId, snapshot, () => tracks).catch(() => {});
+    }
   }
 
   async trackPosition(playlistId: string, trackId: string): Promise<number> {
@@ -550,6 +627,31 @@ export class SpotifyLibrary extends MusicLibrary {
     });
   }
 
+  private lastPaced = 0;
+  private paceMs = PACE_MS;
+
+  /**
+   * get(), paced for long runs (see PACE_MS) and patient with rate limits: on a 429 it waits as
+   * long as Spotify asks (or backs off 1, 2, 4, ... s when that can't be read) and tries again.
+   * `waiting` hears each wait, in seconds.
+   */
+  private async paced<T>(url: string, init: { method?: string; body?: unknown } = {}, waiting?: (sec: number) => void): Promise<T> {
+    for (let limited = 0; ; limited++) {
+      const gap = this.lastPaced + this.paceMs - Date.now();
+      if (gap > 0) await sleep(gap);
+      this.lastPaced = Date.now();
+      try {
+        return await this.get<T>(url, init);
+      } catch (err) {
+        if (!(err instanceof SpotifyApiError) || err.status !== 429 || limited >= MAX_RATE_LIMIT_RETRIES) throw err;
+        this.paceMs = PACE_SLOW_MS;
+        const sec = Math.min(MAX_RATE_LIMIT_WAIT_SEC, err.retryAfterSec ?? 2 ** limited * (1 + 0.25 * Math.random()));
+        waiting?.(Math.ceil(sec));
+        await sleep(sec * 1000);
+      }
+    }
+  }
+
   private async get<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
     let token = SpotifyAuth.accessToken();
     if (!token) {
@@ -576,7 +678,9 @@ export class SpotifyLibrary extends MusicLibrary {
     }
     if (!res.ok) {
       const detail = await res.json().then(j => j?.error?.message as string | undefined, () => undefined);
-      throw new SpotifyApiError(res.status, `Spotify API ${res.status}${detail ? `: ${detail}` : ''} for ${url}`);
+      const retryAfter = Number(res.headers.get('Retry-After')); // often unreadable cross-origin
+      throw new SpotifyApiError(res.status, `Spotify API ${res.status}${detail ? `: ${detail}` : ''} for ${url}`,
+        Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
     }
     return res.json();
   }

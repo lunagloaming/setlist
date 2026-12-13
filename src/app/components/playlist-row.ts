@@ -2,16 +2,21 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Component, computed, input, output } from '@angular/core';
+import { Component, computed, inject, input, output } from '@angular/core';
 import { Playlist } from '../models/playlist';
 import { formatTotal, plural } from '../util/format';
+import { Emotionify } from '../services/emotionify';
 import { Cover } from './cover';
+import { CoverMenuState } from './cover-menu';
 
 @Component({
   selector: 'app-playlist-row',
   imports: [Cover],
   template: `
-    <app-cover [color]="playlist().color" [src]="playlist().imageUrl" [size]="40" />
+    @let mode = emotionify.modes().get(playlist().id);
+    <app-cover [color]="playlist().color" [src]="playlist().imageUrl" [size]="40"
+      [mark]="mode ? 'e' : undefined" [markInverted]="mode === 'desc'"
+      (contextmenu)="coverMenu.show($event, playlist().id)" />
     <div class="text">
       <div class="name">
         @if (number(); as n) { <span class="badge">{{ n }}</span> }
@@ -45,6 +50,8 @@ import { Cover } from './cover';
   `,
 })
 export class PlaylistRow {
+  protected readonly emotionify = inject(Emotionify);
+  protected readonly coverMenu = inject(CoverMenuState);
   readonly playlist = input.required<Playlist>();
   readonly number = input<number | null>(null);
   /** Edit-mode button: add to / remove from favourites. */

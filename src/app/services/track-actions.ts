@@ -4,6 +4,7 @@
  */
 import { inject, Injectable } from '@angular/core';
 import { Track } from '../models/track';
+import { Emotionify } from './emotionify';
 import { MusicLibrary } from './music-library';
 import { PlaybackState } from './playback-state';
 import { Toasts } from './toasts';
@@ -19,7 +20,7 @@ interface Action {
   hidden?: boolean;
   /** Copies and moves: the favourite it went to. */
   targetId?: string;
-  /** Index it was appended at, or undefined if the target already had it (so nothing was added). */
+  /** Index it was added at, or undefined if the target already had it (so nothing was added). */
   targetPos?: number;
 }
 
@@ -45,7 +46,8 @@ function loadUndo(): Action[] {
 /**
  * Copy/move the playing track into a favourite playlist (number keys), and undo (Ctrl+Z).
  * The last UNDO_DEPTH actions are kept in localStorage so they can still be undone after a reload.
- * Always the end of the target; always add before remove so a failure can never lose a track.
+ * Added at the end of the target, or at its place in the order of an emotionified target; always
+ * add before remove so a failure can never lose a track.
  * Operations run one at a time, in the order requested.
  */
 @Injectable({ providedIn: 'root' })
@@ -53,6 +55,7 @@ export class TrackActions {
   private readonly library = inject(MusicLibrary);
   private readonly state = inject(PlaybackState);
   private readonly toasts = inject(Toasts);
+  private readonly emotionify = inject(Emotionify);
   private readonly undoStack: Action[] = loadUndo();
   private chain: Promise<void> = Promise.resolve();
 
@@ -117,7 +120,7 @@ export class TrackActions {
     const alreadyThere = (await this.library.trackPosition(target.id, track.id)) >= 0;
     if (copy) {
       if (alreadyThere) return void this.toasts.show(`Already in ${targetName}`, 'edit');
-      const targetPos = await this.library.appendTrack(target.id, track);
+      const targetPos = await this.add(target.id, track);
       this.pushUndo({ kind: 'copy', track, targetId: target.id, targetPos });
       await this.refresh(target.id);
       return void this.toasts.show(`Copied to ${targetName}`, 'edit');
@@ -127,7 +130,7 @@ export class TrackActions {
     const sourcePos = await this.library.trackPosition(source, track.id);
     if (sourcePos < 0) return void this.toasts.show(`This track is no longer in “${this.name(source)}”`, 'edit');
     // Add first: if the removal then fails, the track is in both places rather than in neither.
-    const targetPos = alreadyThere ? undefined : await this.library.appendTrack(target.id, track);
+    const targetPos = alreadyThere ? undefined : await this.add(target.id, track);
     // Already in the target but hidden there by an earlier move out of it: show it again.
     if (alreadyThere) this.library.unhideTrack(target.id, track.id);
     let removed: 'removed' | 'hidden';
@@ -145,6 +148,14 @@ export class TrackActions {
     this.toasts.show(hidden
       ? `Copied to ${targetName}; hidden in “${this.name(source)}”`
       : `Moved to ${targetName}`, 'edit');
+  }
+
+  /** Add to a favourite: at the end, or where it belongs if the favourite is emotionified. Resolves to the index. */
+  private async add(playlistId: string, track: Track): Promise<number> {
+    const at = await this.emotionify.insertPosition(playlistId, track);
+    if (at === undefined) return this.library.appendTrack(playlistId, track);
+    await this.library.insertTrack(playlistId, track, at);
+    return at;
   }
 
   private async doDelete(): Promise<void> {

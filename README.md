@@ -81,7 +81,8 @@ Shortcuts don't fire while you're typing in a text box such as the playlist sear
 
 While a track plays, press a number key to send it to that favourite playlist:
 
-- **Move** (`1`–`9`) adds the track to the end of the favourite, then removes it from the playlist it is playing
+- **Move** (`1`–`9`) adds the track to the end of the favourite (or at its place, if the favourite is
+  [emotionified](#emotionify)), then removes it from the playlist it is playing
   from. The track is always added first, so a failed step can never lose it.
 - **Copy** (`Shift` + `1`–`9`) adds it to the favourite and leaves it where it is.
 - **Delete** (`Delete`) removes the track from the playlist it is playing from.
@@ -90,6 +91,27 @@ While a track plays, press a number key to send it to that favourite playlist:
 - **Undo** (`Ctrl` + `Z`) reverses the last action. It puts a moved track back at its original position. You can
   undo up to the last 7 actions in a row, and the history survives a page reload.
 - You can only **move** or **delete** a track that is playing from a playlist. Copying works from any source.
+
+### Emotionify
+
+Right-click a playlist's cover, in the sidebar or in the playlist header, to choose how Setlist keeps it in order:
+
+- **Emotionify** orders tracks by mood: sad and calm first, happy and energetic last. This is the same order as
+  sorting by the Energy / valence column.
+- **Reverse Emotionify** is the opposite: happy and energetic first.
+- **Original order** stops keeping the playlist in order. Its tracks stay where they are.
+
+Every playlist starts in **Original order**. Choosing either Emotionify order re-sorts the playlist on Spotify,
+after you confirm. **The previous order can't be restored.** Tracks are moved one at a time, so each keeps its
+"date added". A large playlist can take a while, and a message shows the progress. If Spotify asks Setlist to slow
+down, it waits and carries on. Tracks without mood data go at the end.
+
+While a playlist is emotionified, its cover shows a small **e** in the bottom-right corner: dark on light grey for
+Emotionify, light grey on black for Reverse Emotionify. Tracks you copy or move into it go to their place in that
+order instead of to the end.
+
+You can't re-sort someone else's playlist unless it's collaborative. Spotify refuses, and the setting stays off.
+If a re-sort stops part-way, the setting stays off too. Choose it again to finish the job.
 
 ### Playlists you can't edit
 
@@ -110,7 +132,7 @@ Actions run one at a time, in the order you press the keys, so pressing several 
 ### What is remembered
 
 If you reload the page, Setlist restores the selected playlist, the track you were playing and its position, your
-favourites, your sort order and your last 7 copies, moves and deletes (for undo) and the tracks hidden in playlists you can't edit. Playlists and track details are cached in the browser, so they appear quickly.
+favourites, your sort order, which playlists are emotionified, and your last 7 copies, moves and deletes (for undo) and the tracks hidden in playlists you can't edit. Playlists and track details are cached in the browser, so they appear quickly.
 
 ### Messages and problems
 
@@ -161,6 +183,9 @@ If you change `SPOTIFY_SCOPES`, existing users are asked to approve the new perm
 npm test                    # watch mode
 npm test -- --watch=false   # single run
 ```
+
+On Node 25 or later, run them with `NODE_OPTIONS=--no-experimental-webstorage`. Without it, Node's own empty
+`localStorage` hides the test browser's, and the tests that use storage fail.
 
 ### Production build
 

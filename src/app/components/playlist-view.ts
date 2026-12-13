@@ -5,7 +5,9 @@
 import { Component, computed, effect, inject, signal } from '@angular/core';
 import { PlaybackState } from '../services/playback-state';
 import { formatTotal, plural } from '../util/format';
+import { Emotionify } from '../services/emotionify';
 import { Cover } from './cover';
+import { CoverMenuState } from './cover-menu';
 import { TrackTable } from './track-table';
 
 @Component({
@@ -14,7 +16,10 @@ import { TrackTable } from './track-table';
   template: `
     @if (state.selected(); as p) {
       <header [style.--tint]="p.color">
-        <app-cover [color]="p.color" [src]="p.largeImageUrl ?? p.imageUrl" [size]="144" />
+        @let mode = emotionify.modes().get(p.id);
+        <app-cover [color]="p.color" [src]="p.largeImageUrl ?? p.imageUrl" [size]="144"
+          [mark]="mode ? 'e' : undefined" [markInverted]="mode === 'desc'"
+          (contextmenu)="coverMenu.show($event, p.id)" />
         <div class="meta">
           <h1>{{ p.name }}</h1>
           <p>{{ summary() }}</p>
@@ -72,6 +77,8 @@ import { TrackTable } from './track-table';
 })
 export class PlaylistView {
   protected readonly state = inject(PlaybackState);
+  protected readonly emotionify = inject(Emotionify);
+  protected readonly coverMenu = inject(CoverMenuState);
   protected readonly summary = computed(() => {
     const p = this.state.selected();
     return p ? `${plural(p.tracks.length, 'track')}, ${formatTotal(p.durationSec)}` : '';

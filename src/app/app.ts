@@ -6,6 +6,7 @@ import { Component, inject, signal } from '@angular/core';
 import { PlaybackState } from './services/playback-state';
 import { TrackActions } from './services/track-actions';
 import { ToastHost } from './components/toast-host';
+import { CoverMenu } from './components/cover-menu';
 import { PlayerBar } from './components/player-bar';
 import { PlaylistView } from './components/playlist-view';
 import { Sidebar } from './components/sidebar';
@@ -26,7 +27,7 @@ function clampSidebar(px: number): number {
 
 @Component({
   selector: 'app-root',
-  imports: [Sidebar, PlaylistView, PlayerBar, ToastHost],
+  imports: [Sidebar, PlaylistView, PlayerBar, ToastHost, CoverMenu],
   template: `
     <app-sidebar />
     <div class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize library"
@@ -36,6 +37,7 @@ function clampSidebar(px: number): number {
     <app-playlist-view />
     <app-player-bar class="player" />
     <app-toast-host />
+    <app-cover-menu />
   `,
   styleUrl: './app.scss',
   host: {

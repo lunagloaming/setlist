@@ -5,6 +5,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Track } from '../models/track';
+import { Emotionify } from './emotionify';
 import { MusicLibrary } from './music-library';
 import { PlaybackState } from './playback-state';
 import { Toasts } from './toasts';
@@ -13,7 +14,7 @@ import { TrackActions, UNDO_DEPTH } from './track-actions';
 const track = (id: string): Track => ({ id, title: id, artists: '', album: '', durationSec: 1, color: '#000' });
 
 /** Playlists as plain arrays of track ids. */
-function setup(stored?: unknown, readOnly: string[] = []) {
+function setup(stored?: unknown, readOnly: string[] = [], insertAt?: (playlistId: string) => number | undefined) {
   localStorage.clear();
   if (stored) localStorage.setItem('setlist.undo', JSON.stringify(stored));
   const lists: { src: string[]; fav: string[]; [k: string]: string[] } = { src: ['a', 'b', 'c'], fav: [] };
@@ -41,6 +42,7 @@ function setup(stored?: unknown, readOnly: string[] = []) {
       { provide: MusicLibrary, useValue: library },
       { provide: PlaybackState, useValue: state },
       { provide: Toasts, useValue: { show: () => {} } },
+      { provide: Emotionify, useValue: { insertPosition: async (p: string) => insertAt?.(p) } },
     ],
   });
   const actions = TestBed.inject(TrackActions);
@@ -97,6 +99,19 @@ describe('TrackActions on a playlist we cannot edit', () => {
     await settle();
     expect(lists).toEqual({ src: ['a', 'b', 'c'], fav: [] });
     expect(hidden.size).toBe(0);
+  });
+});
+
+describe('TrackActions into an emotionified favourite', () => {
+  it('inserts at the place Emotionify gives, and undo takes it out again', async () => {
+    const { actions, lists, settle } = setup(undefined, [], p => (p === 'fav' ? 1 : undefined));
+    lists.fav.push('x', 'z');
+    actions.send(1, false);
+    await settle();
+    expect(lists).toEqual({ src: ['a', 'c'], fav: ['x', 'b', 'z'] });
+    actions.undo();
+    await settle();
+    expect(lists).toEqual({ src: ['a', 'b', 'c'], fav: ['x', 'z'] });
   });
 });
 

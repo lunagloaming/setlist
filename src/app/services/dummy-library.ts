@@ -5,6 +5,7 @@
 import { computed, Injectable, signal } from '@angular/core';
 import { SOURCES, TARGETS, TRACK_POOL } from '../data/dummy-data';
 import { Playlist, PlaylistDetail } from '../models/playlist';
+import { Track } from '../models/track';
 import { MusicLibrary } from './music-library';
 import { TrackFeatures } from './spotify-playlists';
 
@@ -27,6 +28,13 @@ export class DummyLibrary extends MusicLibrary {
 
   readonly features = signal<ReadonlyMap<string, TrackFeatures>>(new Map());
   wantFeatures(): void {}
+  async ensureFeatures(ids: string[]): Promise<ReadonlyMap<string, TrackFeatures>> {
+    const want = new Set(ids);
+    return new Map(TRACK_POOL.filter(t => want.has(t.id) && t.energy !== undefined && t.valence !== undefined)
+      .map(t => [t.id, { bpm: t.bpm ?? 0, key: t.key ?? '', energy: t.energy!, valence: t.valence! }]));
+  }
+  async trackList(id: string): Promise<Track[]> { return (await this.getPlaylist(id)).tracks; }
+  async reorderTracks(): Promise<void> { throw new Error('Editing playlists is not supported here'); }
 
   async trackPosition(): Promise<number> { return -1; }
   async appendTrack(): Promise<number> { throw new Error('Editing playlists is not supported here'); }
