@@ -43,6 +43,11 @@ export class Emotionify {
   readonly available = this.library.featuresAvailable;
   /** Playlist id to order, for playlists Emotionify is in effect on. */
   readonly modes = computed<ReadonlyMap<string, EmotionifyDir>>(() => (this.available() ? this.chosen() : new Map()));
+  constructor() {
+    // Changed in another Setlist tab or window.
+    addEventListener('storage', e => { if (e.key === EMOTIONIFY_KEY) this.chosen.set(load()); });
+  }
+
   /** The playlist being re-sorted, if any (one at a time). */
   readonly sorting = signal<string | null>(null);
 

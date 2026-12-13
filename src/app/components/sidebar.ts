@@ -99,7 +99,7 @@ export class Sidebar {
     const d = this.draft();
     if (!d) return this.library.targets();
     const byId = new Map(this.everything().map(p => [p.id, p]));
-    return d.map(id => byId.get(id)!);
+    return d.flatMap(id => byId.get(id) ?? []);
   });
   private readonly librarySources = computed<Playlist[]>(() => {
     const d = this.draft();

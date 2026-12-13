@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { inject, Injectable } from '@angular/core';
+import { Playlist } from '../models/playlist';
 import { Track } from '../models/track';
 import { Emotionify } from './emotionify';
 import { MusicLibrary } from './music-library';
@@ -61,12 +62,20 @@ export class TrackActions {
 
   /** Favourite number `n` (1-based, as on its badge): copy (shift) or move the playing track there. */
   send(n: number, copy: boolean): void {
-    this.enqueue(() => this.doSend(n, copy));
+    // What the key means is fixed when it is pressed: the favourite numbered n and the track playing
+    // now, even if earlier actions are still running or playback moves on before this one's turn.
+    const target = this.library.targets()[n - 1];
+    if (!target) return void this.toasts.show(`There is no favourite ${n}`, 'edit');
+    const track = this.state.current();
+    const sourceId = this.state.playingFrom;
+    this.enqueue(() => this.doSend(target, track, sourceId, copy));
   }
 
   /** Delete key: take the playing track out of the playlist it is playing from. */
   delete(): void {
-    this.enqueue(() => this.doDelete());
+    const track = this.state.current();
+    const sourceId = this.state.playingFrom;
+    this.enqueue(() => this.doDelete(track, sourceId));
   }
 
   undo(): void {
@@ -104,14 +113,10 @@ export class TrackActions {
     for (const id of new Set(ids)) if (id) await this.state.reload(id);
   }
 
-  private async doSend(n: number, copy: boolean): Promise<void> {
-    const target = this.library.targets()[n - 1];
-    const track = this.state.current();
-    if (!target) return;
+  private async doSend(target: Playlist, track: Track | null, sourceId: string | undefined, copy: boolean): Promise<void> {
     if (!track) return void this.toasts.show('Nothing is playing', 'edit');
     const targetName = `“${target.name}”`;
 
-    const sourceId = this.state.playingFrom;
     if (!copy && !sourceId) {
       return void this.toasts.show("Can't move: the playing track didn't come from a playlist", 'edit');
     }
@@ -158,10 +163,8 @@ export class TrackActions {
     return at;
   }
 
-  private async doDelete(): Promise<void> {
-    const track = this.state.current();
+  private async doDelete(track: Track | null, source: string | undefined): Promise<void> {
     if (!track) return void this.toasts.show('Nothing is playing', 'edit');
-    const source = this.state.playingFrom;
     if (!source) return void this.toasts.show("Can't delete: the playing track didn't come from a playlist", 'edit');
     const sourcePos = await this.library.trackPosition(source, track.id);
     if (sourcePos < 0) return void this.toasts.show(`This track is no longer in “${this.name(source)}”`, 'edit');

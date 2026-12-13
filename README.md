@@ -35,9 +35,9 @@ Share, then **Add to Home Screen**. It still needs a connection and your Spotify
   then its tracks.
 - **The player bar** (bottom) shows the playing track, the previous, play/pause and next buttons, and a seek bar with
   the time played and the time left. Hover over the track's artwork to see it larger.
-- **Favourite squares** (bottom right) stand for your first six favourites, numbered like their keys. A square is
-  bright when the playing track isn't in that favourite yet, and dimmed when it already is. Hover over one to see the
-  playlist's name.
+- **Favourite squares** (bottom right) stand for your favourites, one per number key, in the same order as the
+  Favourites list and coloured like each playlist's cover. A square is bright when the playing track isn't in that
+  favourite yet, and dimmed when it already is. Hover over one to see the playlist's name.
 
 Drag the divider between the sidebar and the playlist view to make the sidebar wider or narrower. Double-click
 the divider to reset it. You can also focus it with `Tab` and use `←` / `→`. The width is remembered.
@@ -70,8 +70,8 @@ nine. Click **done** when finished. Your changes are saved as you make them.
 ### Sorting and track details
 
 Click a column heading to sort by it. Clicking again reverses the order, and a third click returns to the
-playlist's own order. Tracks with no value for that column always go last. Opening another playlist shows it in its
-own order again.
+playlist's own order. Tracks with no value for that column always go last. Each playlist remembers its own sort,
+when you switch between playlists and across reloads.
 
 | Column | Meaning |
 | --- | --- |
@@ -118,6 +118,9 @@ While a track plays, press a number key to send it to that favourite playlist:
   track is always added first, so a failed step can never lose it.
 - **Copy** (`Shift` + `1`–`9`) adds it to the favourite and leaves it where it is.
 - **Delete** (`Delete`) removes the track from the playlist it is playing from.
+- The key means the favourite and the track **at the moment you press it**, even if earlier actions are still
+  running or the next track has started by then.
+- If you have Setlist open in more than one tab or window, changing favourites in one changes them in all.
 - A track goes to the **end** of the favourite, or, if the favourite is [emotionified](#emotionify), to its place in
   that order.
 - If the favourite already has the track, nothing is added, so you never get duplicates.
@@ -169,12 +172,11 @@ A playlist with hidden tracks has a **Some tracks are hidden** button above its 
 
 Kept in the browser across reloads and visits:
 
-- your favourites and their order, the sidebar width, the columns you've chosen, which playlists are emotionified, the tracks hidden in
+- your favourites and their order, the sidebar width, the columns you've chosen, each playlist's sort, which playlists are emotionified, the tracks hidden in
   playlists you can't edit, and your last 7 copies, moves and deletes (for undo);
 - playlists, track details, and BPM, key and mood data, cached so they appear quickly.
 
-If you come back **within 30 minutes**, for example after a reload, Setlist also restores the open playlist and its
-sort, the track you were playing, the position in it, and whether it was playing:
+If you come back **within 30 minutes**, for example after a reload, Setlist also restores the open playlist, the track you were playing, the position in it, and whether it was playing:
 
 - A track that was **playing** carries on. After a quick reload it continues from where it would have got to;
   after a longer gap, from where you left it.

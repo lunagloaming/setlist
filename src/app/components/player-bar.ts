@@ -5,6 +5,7 @@
 import { Component, inject, signal } from '@angular/core';
 import { PlaybackState } from '../services/playback-state';
 import { MusicLibrary } from '../services/music-library';
+import { CoverColors } from '../services/cover-colors';
 import { formatClock } from '../util/format';
 import { Cover } from './cover';
 
@@ -38,9 +39,10 @@ import { Cover } from './cover';
       </div>
     </div>
     <div class="swatches">
+      <!-- One per number key: favourite i is key i + 1, in the order of the Favourites list. -->
       @for (p of library.targets(); track p.id; let i = $index) {
-        @if (i < 6) {
-          <span class="sw" [class.has]="state.currentTargets()[i]" [style.background]="p.color"
+        @if (i < 9) {
+          <span class="sw" [class.has]="state.currentTargets()[i]" [style.background]="coverColors.of(p.imageUrl, p.color)"
             [attr.title]="state.currentTargets()[i] ? 'Already in ' + p.name : p.name">{{ i + 1 }}</span>
         }
       }
@@ -66,8 +68,8 @@ import { Cover } from './cover';
       background: linear-gradient(90deg, #fff var(--pct), #4d4d58 var(--pct)); }
     input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 0; height: 0; }
     input[type=range]:hover::-webkit-slider-thumb { width: 10px; height: 10px; border-radius: 50%; background: #fff; }
-    .swatches { display: flex; gap: 14px; justify-content: flex-end; }
-    .sw { width: 26px; height: 26px; border-radius: 4px; font-size: 9px; color: #fff;
+    .swatches { display: flex; gap: 10px; justify-content: flex-end; }
+    .sw { width: 26px; height: 26px; border-radius: 4px; font-size: 9px; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000;
       display: flex; align-items: flex-end; justify-content: flex-end; padding: 2px 3px; box-sizing: border-box; }
     /* Bright where the playing track could still go; dimmed where it already is. */
     .sw.has { opacity: .28; }
@@ -76,6 +78,7 @@ import { Cover } from './cover';
 export class PlayerBar {
   protected readonly state = inject(PlaybackState);
   protected readonly library = inject(MusicLibrary);
+  protected readonly coverColors = inject(CoverColors);
   protected readonly clock = formatClock;
   protected readonly hover = signal(false);
   protected pct(): number {

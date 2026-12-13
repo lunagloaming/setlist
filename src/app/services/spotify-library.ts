@@ -90,6 +90,23 @@ export class SpotifyLibrary extends MusicLibrary {
   /** Latest known snapshot_id per playlist, from the playlist list. */
   private readonly snapshots = new Map<string, string>();
   /**
+   * Snapshots our own edits have replaced, per playlist. Just after an edit Spotify can still
+   * report the snapshot from before it; taking that as news would bring back the old track list.
+   */
+  private readonly superseded = new Map<string, Set<string>>();
+
+  private supersede(id: string, old: string | undefined, now: string): void {
+    if (!old || old === now) return;
+    const set = this.superseded.get(id) ?? new Set<string>();
+    set.add(old);
+    this.superseded.set(id, set);
+  }
+
+  /** A snapshot Spotify reports for a playlist is one we have already moved past ourselves. */
+  private isSuperseded(id: string, snapshotId: string): boolean {
+    return this.superseded.get(id)?.has(snapshotId) ?? false;
+  }
+  /**
    * Session-only track cache. An entry is used only while its snapshotId equals the playlist's
    * current one, so a changed playlist can never be shown from an old copy.
    */
@@ -125,6 +142,11 @@ export class SpotifyLibrary extends MusicLibrary {
   constructor() {
     super();
     TrackStore.requestPersistence();
+    // Favourites changed in another Setlist tab or window: follow them, so the number keys here
+    // mean the same playlists as the list on screen there.
+    addEventListener('storage', e => {
+      if (e.key === FAVOURITES_KEY) this.favouriteIds.set(loadFavourites());
+    });
     this.loadPlaylists().catch(err => console.warn('Could not refresh playlists', err));
   }
 
@@ -291,6 +313,8 @@ export class SpotifyLibrary extends MusicLibrary {
     );
     // A local edit (applyChange) moved the snapshot on while we asked: that one is newer.
     if (this.snapshots.get(id) !== known || r.snapshot_id === known) return false;
+    // Spotify hasn't caught up with our own edit yet: what we hold is newer.
+    if (this.isSuperseded(id, r.snapshot_id)) return false;
     this.snapshots.set(id, r.snapshot_id);
     this.details.delete(id);
     this.runtimes.update(m => { const n = new Map(m); n.delete(id); return n; });
@@ -362,6 +386,7 @@ export class SpotifyLibrary extends MusicLibrary {
           method: 'PUT',
           body: { range_start: m.rangeStart, insert_before: m.insertBefore, range_length: 1, ...(snapshot && { snapshot_id: snapshot }) },
         }, waitSec => progress?.({ done, total, waitSec }));
+        this.supersede(playlistId, snapshot, r.snapshot_id);
         snapshot = r.snapshot_id;
         const [t] = tracks.splice(m.rangeStart, 1);
         tracks.splice(m.insertBefore > m.rangeStart ? m.insertBefore - 1 : m.insertBefore, 0, t);
@@ -452,6 +477,7 @@ export class SpotifyLibrary extends MusicLibrary {
     }
     const updated = { snapshotId, tracks: next };
     this.details.set(id, updated);
+    this.supersede(id, this.snapshots.get(id), snapshotId);
     this.snapshots.set(id, snapshotId);
     next.then(t => {
       this.recordRuntime(id, snapshotId, t);
@@ -505,8 +531,13 @@ export class SpotifyLibrary extends MusicLibrary {
 
   /** Publish a fresh playlist list and remember the snapshot ids that decide cache validity. */
   private setList(records: CachedPlaylist[]): void {
+    const before = new Map(this.snapshots);
     this.snapshots.clear();
-    for (const r of records) this.snapshots.set(r.id, r.snapshotId);
+    for (const r of records) {
+      // A list fetched just after our own edit may still name the snapshot from before it.
+      const mine = before.get(r.id);
+      this.snapshots.set(r.id, mine && this.isSuperseded(r.id, r.snapshotId) ? mine : r.snapshotId);
+    }
     this.all.set(records.map(r => r.playlist));
     // Runtimes for a changed snapshot are stale.
     this.runtimes.update(m => new Map([...m].filter(([id, r]) => this.snapshots.get(id) === r.snapshotId)));

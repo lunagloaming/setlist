@@ -10,6 +10,19 @@ import { SpotifyPlayer } from './spotify-player';
 import { SORT_KEYS, SortKey, SortState } from '../util/sort';
 
 const SESSION_KEY = 'setlist.session';
+/** Column sort of each playlist (kept indefinitely, unlike the session). */
+const SORTS_KEY = 'setlist.sorts';
+
+function loadSorts(): Map<string, SortState> {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(SORTS_KEY) ?? '{}');
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return new Map();
+    return new Map(Object.entries(v as Record<string, SortState>).filter(([, so]) =>
+      so && SORT_KEYS.includes(so.key) && (so.dir === 'asc' || so.dir === 'desc')));
+  } catch {
+    return new Map();
+  }
+}
 
 /** Saved state older than this (ms) is discarded: the next visit starts afresh. */
 const SESSION_MAX_AGE = 30 * 60_000;
@@ -30,8 +43,6 @@ interface Session {
   queueSource?: string;
   position?: number;
   playing?: boolean;
-  /** Column sort of the open playlist. */
-  sort?: SortState;
   /** Epoch ms of the last save (of anything). */
   savedAt?: number;
 }
@@ -45,8 +56,6 @@ function loadSession(): Session {
     if (!(age >= 0 && age < SESSION_MAX_AGE)) return {};
     const s: Session = {};
     if (typeof v.playlistId === 'string') s.playlistId = v.playlistId;
-    const so = v.sort;
-    if (so && SORT_KEYS.includes(so.key) && (so.dir === 'asc' || so.dir === 'desc')) s.sort = { key: so.key, dir: so.dir };
     const t = v.track;
     if (t && typeof t.id === 'string' && typeof t.durationSec === 'number' && typeof t.title === 'string') {
       s.track = t;
@@ -80,6 +89,7 @@ export class PlaybackState {
   readonly hiddenIds = computed(() => new Set(this.selected()?.hiddenIds ?? []));
   /** Column sort of the open playlist; null is the playlist's natural order. */
   readonly sort = signal<SortState | null>(null);
+  private readonly sorts = loadSorts();
 
   readonly current = signal<Track | null>(null);
   private queue: Track[] = [];
@@ -140,8 +150,7 @@ export class PlaybackState {
       untracked(() => {
         const id = found ? saved : this.library.targets()[0]?.id;
         if (id && !this.selectedId()) {
-          if (found && this.session.sort) this.sort.set(this.session.sort);
-          void this.select(id, true);
+          void this.select(id);
         }
       });
     });
@@ -205,9 +214,9 @@ export class PlaybackState {
     } catch { /* storage full or disabled: just don't remember */ }
   }
 
-  async select(id: string, keepSort = false): Promise<void> {
-    // Sorting belongs to the playlist being viewed.
-    if (!keepSort && this.selectedId() !== id) this.setSort(null);
+  async select(id: string): Promise<void> {
+    // Each playlist keeps its own column sort.
+    if (this.selectedId() !== id) this.sort.set(this.sorts.get(id) ?? null);
     if (this.selectedId() !== id) this.showHidden.set(false);
     this.selectedId.set(id);
     this.save({ playlistId: id });
@@ -242,7 +251,12 @@ export class PlaybackState {
 
   private setSort(s: SortState | null): void {
     this.sort.set(s);
-    this.save({ sort: s ?? undefined });
+    const id = this.selectedId();
+    if (!id) return;
+    if (s) this.sorts.set(id, s); else this.sorts.delete(id);
+    try {
+      localStorage.setItem(SORTS_KEY, JSON.stringify(Object.fromEntries(this.sorts)));
+    } catch { /* only for this session */ }
   }
 
   /**

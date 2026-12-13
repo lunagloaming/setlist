@@ -102,6 +102,16 @@ describe('TrackActions on a playlist we cannot edit', () => {
   });
 });
 
+describe('TrackActions key presses', () => {
+  it('send the track that was playing when the key was pressed, even if playback has moved on', async () => {
+    const { actions, lists, settle, play } = setup();
+    actions.send(1, true);
+    play('c'); // e.g. the down arrow, before the copy has run
+    await settle();
+    expect(lists.fav).toEqual(['b']);
+  });
+});
+
 describe('TrackActions into an emotionified favourite', () => {
   it('inserts at the place Emotionify gives, and undo takes it out again', async () => {
     const { actions, lists, settle } = setup(undefined, [], p => (p === 'fav' ? 1 : undefined));
