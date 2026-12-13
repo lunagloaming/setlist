@@ -35,8 +35,8 @@ Share, then **Add to Home Screen**. It still needs a connection and your Spotify
   then its tracks.
 - **The player bar** (bottom) shows the playing track, the previous, play/pause and next buttons, and a seek bar with
   the time played and the time left. Hover over the track's artwork to see it larger.
-- **Favourite squares** (bottom right) stand for your favourites, one per number key, in the same order as the
-  Favourites list and coloured like each playlist's cover. A square is bright when the playing track isn't in that
+- **Favourite squares** (bottom right) stand for your first six favourites, numbered like their keys, in the same
+  order as the Favourites list and coloured like each playlist's cover. A square is bright when the playing track isn't in that
   favourite yet, and dimmed when it already is. Hover over one to see the playlist's name.
 
 Drag the divider between the sidebar and the playlist view to make the sidebar wider or narrower. Double-click

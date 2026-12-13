@@ -39,9 +39,9 @@ import { Cover } from './cover';
       </div>
     </div>
     <div class="swatches">
-      <!-- One per number key: favourite i is key i + 1, in the order of the Favourites list. -->
+      <!-- The first six favourites: favourite i is key i + 1, in the order of the Favourites list. -->
       @for (p of library.targets(); track p.id; let i = $index) {
-        @if (i < 9) {
+        @if (i < 6) {
           <span class="sw" [class.has]="state.currentTargets()[i]" [style.background]="coverColors.of(p.imageUrl, p.color)"
             [attr.title]="state.currentTargets()[i] ? 'Already in ' + p.name : p.name">{{ i + 1 }}</span>
         }
