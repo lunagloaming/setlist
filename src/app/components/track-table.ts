@@ -81,12 +81,12 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
         @let key = f?.key ?? t.key;
         @let energy = f?.energy ?? t.energy;
         @let valence = f?.valence ?? t.valence;
-        <div class="row" [class.playing]="state.current()?.id === t.id" [class.hidden]="state.hiddenIds().has(t.id)"
+        <div class="row" [class.playing]="isPlayingRow(t)" [class.hidden]="state.hiddenIds().has(t.id)"
           [attr.title]="state.hiddenIds().has(t.id) ? 'Hidden: moved out of a playlist you can’t edit' : null"
           (click)="state.playClicked(t, sorted())"
           appInView (inViewChange)="seen(i, $event)">
           <span class="num">
-            @if (state.current()?.id === t.id) { <span class="note">♪</span> } @else { {{ i + 1 }} }
+            @if (isPlayingRow(t)) { <span class="note">♪</span> } @else { {{ i + 1 }} }
           </span>
           <span class="title">
             <app-cover [color]="t.color" [src]="t.imageUrl" [size]="36" />
@@ -166,12 +166,10 @@ export class TrackTable {
   protected readonly cols = this.columns.shown;
   protected readonly optional = OPTIONAL_COLUMNS;
   protected readonly menuOpen = signal(false);
-  /** The sort in effect: one on a column that isn't shown counts as none. */
-  private readonly sort = computed(() => {
-    const s = this.state.sort();
-    const col = s?.key as string | undefined;
-    return s && (col === 'title' || col === 'duration' || this.cols()[col as OptionalColumn]) ? s : null;
-  });
+  /** The sort in effect (one on a hidden column counts as none); shared with the play queue. */
+  private readonly sort = this.state.effectiveSort;
+  /** Set when the sort changes: the list then goes to the playing track, or to the top. */
+  private readonly resorted = signal(false);
 
   /** Indexes of the rows currently on screen (rows are reused as the track list changes). */
   private readonly onScreen = new Set<number>();
@@ -185,13 +183,10 @@ export class TrackTable {
   protected userScrolled = false;
 
   /** The tracks in displayed order: the playlist's own order, or sorted by a column. */
-  protected readonly sorted = computed(() => {
-    const feats = this.library.features();
-    return sortTracks(this.tracks(), this.sort(), t => {
-      const f = feats.get(t.id);
-      return { bpm: f?.bpm ?? t.bpm, key: f?.key ?? t.key, energy: f?.energy ?? t.energy, valence: f?.valence ?? t.valence };
-    });
-  });
+  protected readonly sorted = computed(() => sortTracks(this.tracks(), this.sort(), this.state.sortValues()));
+  /** This list is the one playing (so the playing row is the exact entry, not any copy of the track). */
+  private readonly playingFromHere = computed(() =>
+    !!this.state.selectedId() && this.state.selectedId() === this.state.playingFromId());
 
   constructor() {
     // A new track list or sort needs its features asked for even before any row reports visibility.
@@ -222,31 +217,55 @@ export class TrackTable {
         this.waiting.set(true);
         const done = () => { if (seq === this.waitSeq) this.waiting.set(false); };
         setTimeout(done, MAX_SORT_WAIT_MS);
-        this.library.ensureFeatures(tracks.map(t => t.id)).then(done, done);
+        // Only what's cached: fetching here as well as in the background would double the requests.
+        this.library.loadCachedFeatures(tracks.map(t => t.id)).then(done, done);
       });
+    });
+    // A new sort (a column heading clicked): go to the playing track if it plays from this list,
+    // else to the top of the newly sorted list (see the next effect).
+    let lastSort: string | undefined;
+    effect(() => {
+      const key = JSON.stringify(this.sort());
+      if (lastSort !== undefined && key !== lastSort) untracked(() => this.resorted.set(true));
+      lastSort = key;
     });
     // The playing track is kept at the 4th row on screen (the browser stops at the list's ends): when
     // it starts, when its playlist shows up (as after a refresh), and when the order changes under it
-    // (a sort, or values arriving), unless the user has scrolled the list since.
-    const playingId = computed(() => this.state.current()?.id);
-    let pinned: { id: string; index: number } | undefined;
+    // (a sort, or values arriving); for a change other than a new sort, only if the user hasn't
+    // scrolled the list since.
+    let pinned: { entry: Track; index: number } | undefined;
     effect(() => {
-      const id = playingId();
-      if (!id || this.waiting()) return;
-      const i = this.sorted().findIndex(t => t.id === id);
-      if (i < 0) return;
-      const sameTrack = pinned?.id === id;
-      if (sameTrack && (pinned!.index === i || this.userScrolled)) {
-        pinned = { id, index: i };
+      const resorted = this.resorted();
+      if (this.waiting()) return;
+      const list = this.sorted();
+      const here = this.playingFromHere();
+      const entry = here ? this.state.playingEntry() : this.state.current();
+      const i = !entry ? -1 : here ? list.indexOf(entry) : list.findIndex(t => t.id === entry.id);
+      if (resorted) {
+        untracked(() => this.resorted.set(false));
+        if (!here || i < 0) return this.scrollTo(0, 'auto');
+      }
+      if (!entry || i < 0) return;
+      const sameTrack = pinned?.entry.id === entry.id;
+      if (!resorted && sameTrack && (pinned!.index === i || this.userScrolled)) {
+        pinned = { entry, index: i };
         return;
       }
-      pinned = { id, index: i };
-      this.userScrolled = false;
-      afterNextRender(() => {
-        // A new track glides into place; the same track moved by a re-sort is followed at once.
-        this.body().nativeElement.scrollTo({ top: (i - PLAYING_ROW) * ROW_HEIGHT, behavior: sameTrack ? 'auto' : 'smooth' });
-      }, { injector: this.injector });
+      pinned = { entry, index: i };
+      // A new track glides into place; the same track moved by a re-sort is followed at once.
+      this.scrollTo((i - PLAYING_ROW) * ROW_HEIGHT, sameTrack ? 'auto' : 'smooth');
     });
+  }
+
+  /** Scroll the list once it has rendered; counts as Setlist's own scroll, not the user's. */
+  private scrollTo(top: number, behavior: ScrollBehavior): void {
+    this.userScrolled = false;
+    afterNextRender(() => this.body().nativeElement.scrollTo({ top, behavior }), { injector: this.injector });
+  }
+
+  /** The row of the playing track: in the list it plays from, that exact entry; elsewhere, any copy. */
+  protected isPlayingRow(t: Track): boolean {
+    return this.playingFromHere() ? t === this.state.playingEntry() : this.state.current()?.id === t.id;
   }
 
   protected arrow(key: SortKey): string {

@@ -6,7 +6,7 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  API, ApiAudioFeatures, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  API, ApiAudioFeatures, isPlaceholder, isPlayableId, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
@@ -176,7 +176,7 @@ export class SpotifyLibrary extends MusicLibrary {
   private async requestFeatures(visible: string[], all: string[]): Promise<void> {
     if (!this.featuresAvailable()) return;
     const seq = ++this.featuresSeq;
-    const playable = (ids: string[]) => [...new Set(ids)].filter(id => !id.startsWith('local:'));
+    const playable = (ids: string[]) => [...new Set(ids)].filter(isPlayableId);
     const everything = playable(all);
     const known = (id: string) => this.features().has(id) || this.noFeatures.has(id);
 
@@ -277,9 +277,13 @@ export class SpotifyLibrary extends MusicLibrary {
     }
   }
 
-  /** The playlist as the user sees it: without tracks hidden by removeTrack(). */
+  /**
+   * The playlist as the user sees it: without placeholders for entries that can't be shown, and
+   * without tracks hidden by removeTrack().
+   */
   async getPlaylist(id: string): Promise<PlaylistDetail> {
-    const { p, tracks: all } = await this.loadPlaylist(id);
+    const { p, tracks: raw } = await this.loadPlaylist(id);
+    const all = raw.filter(t => !isPlaceholder(t));
     const tracks = this.hidden.filter(id, all);
     const detail: PlaylistDetail = {
       ...p, trackIds: tracks.map(t => t.id), tracks, durationSec: tracks.reduce((s, t) => s + t.durationSec, 0),
@@ -289,7 +293,10 @@ export class SpotifyLibrary extends MusicLibrary {
     return { ...detail, allTracks: all, hiddenIds: [...new Set(all.map(t => t.id).filter(t => !shown.has(t)))] };
   }
 
-  /** The playlist's tracks exactly as Spotify has them (positions match the API's). */
+  /**
+   * The playlist's tracks exactly as Spotify has them, placeholders included, so positions match
+   * the API's (use these, never getPlaylist's, for any position sent to Spotify).
+   */
   private async allTracks(id: string): Promise<Track[]> {
     return (await this.loadPlaylist(id)).tracks;
   }
@@ -348,8 +355,15 @@ export class SpotifyLibrary extends MusicLibrary {
     return true;
   }
 
+  override async loadCachedFeatures(ids: string[]): Promise<void> {
+    const todo = [...new Set(ids)].filter(id => isPlayableId(id) && !this.features().has(id) && !this.noFeatures.has(id));
+    if (!todo.length) return;
+    this.applyFeatures(await (await this.store)?.getFeatures(todo).catch(() => []) ?? []);
+    for (const id of todo) this.featuresChecked.add(id);
+  }
+
   async ensureFeatures(ids: string[]): Promise<ReadonlyMap<string, TrackFeatures>> {
-    const want = [...new Set(ids)].filter(id => !id.startsWith('local:'));
+    const want = [...new Set(ids)].filter(isPlayableId);
     const missing = () => want.filter(id => !this.features().has(id) && !this.noFeatures.has(id));
     let todo = missing();
     if (todo.length) {
@@ -434,9 +448,11 @@ export class SpotifyLibrary extends MusicLibrary {
       method: 'POST',
       body: { uris: [trackUri(track)], position: at },
     });
+    // Spotify dates the entry now, wherever the track came from.
+    const added = { ...track, addedAt: new Date().toISOString() };
     await this.applyChange(playlistId, r.snapshot_id, ts => {
       const next = [...ts];
-      next.splice(Math.min(at, ts.length), 0, track);
+      next.splice(Math.min(at, ts.length), 0, added);
       return next;
     });
   }

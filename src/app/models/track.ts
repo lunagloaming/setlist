@@ -7,7 +7,10 @@ export interface Track {
   title: string;
   artists: string;
   album: string;
-  /** Audio analysis is not available from Spotify any more; absent for Spotify tracks. */
+  /**
+   * Tempo. Spotify tracks don't carry BPM, key, energy or valence: those load separately as audio
+   * features (MusicLibrary.features), where Spotify provides them at all.
+   */
   bpm?: number;
   /** Camelot notation, e.g. "8A" */
   key?: string;
@@ -16,7 +19,7 @@ export interface Track {
   /** 0..1 */
   valence?: number;
   durationSec: number;
-  /** Placeholder artwork colour (real artwork URL later). */
+  /** Colour shown until the artwork loads, or instead of it (derived from the id). */
   color: string;
   /** When it was added to the playlist (ISO), when the source provides it. */
   addedAt?: string;

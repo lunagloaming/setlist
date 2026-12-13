@@ -45,7 +45,8 @@ function loadUndo(): Action[] {
 }
 
 /**
- * Copy/move the playing track into a favourite playlist (number keys), and undo (Ctrl+Z).
+ * Copy/move the playing track into a favourite playlist (number keys), delete it from the playlist
+ * it plays from (Delete), and undo those (Ctrl+Z).
  * The last UNDO_DEPTH actions are kept in localStorage so they can still be undone after a reload.
  * Added at the end of the target, or at its place in the order of an emotionified target; always
  * add before remove so a failure can never lose a track.
@@ -155,9 +156,17 @@ export class TrackActions {
       : `Moved to ${targetName}`, 'edit');
   }
 
-  /** Add to a favourite: at the end, or where it belongs if the favourite is emotionified. Resolves to the index. */
+  /**
+   * Add to a favourite: at the end, or where it belongs if the favourite is emotionified. If that
+   * place can't be worked out (mood data refused or not loading), at the end after all: the track
+   * matters more than its position. Resolves to the index.
+   */
   private async add(playlistId: string, track: Track): Promise<number> {
-    const at = await this.emotionify.insertPosition(playlistId, track);
+    const at = await this.emotionify.insertPosition(playlistId, track).catch(err => {
+      console.warn('Emotionify position unavailable; adding at the end', err);
+      this.toasts.show("Couldn't work out the track's place by mood, so it went at the end", 'emotionify', 6000);
+      return undefined;
+    });
     if (at === undefined) return this.library.appendTrack(playlistId, track);
     await this.library.insertTrack(playlistId, track, at);
     return at;

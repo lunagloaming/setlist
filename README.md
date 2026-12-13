@@ -36,8 +36,7 @@ Share, then **Add to Home Screen**. It still needs a connection and your Spotify
 - **The player bar** (bottom) shows the playing track, the previous, play/pause and next buttons, and a seek bar with
   the time played and the time left. Hover over the track's artwork to see it larger.
 - **Favourite squares** (bottom right) stand for your first six favourites, numbered like their keys, in the same
-  order as the Favourites list and coloured like each playlist's cover. A square is bright when the playing track isn't in that
-  favourite yet, and dimmed when it already is. Hover over one to see the playlist's name.
+  order as the Favourites list and coloured like each playlist's cover. Hover over one to see the playlist's name.
 
 Drag the divider between the sidebar and the playlist view to make the sidebar wider or narrower. Double-click
 the divider to reset it. You can also focus it with `Tab` and use `←` / `→`. The width is remembered.
@@ -53,8 +52,9 @@ Setlist checks with Spotify whether it has changed since it was cached, and relo
   with `↑` / `↓` or the previous and next buttons, and the track that plays after a move or delete. A track that
   follows one that ended on its own plays from the start.
 - The **▶** button above the track list plays the playlist from its first track.
-- Playback carries on through the playlist **in the order shown**, so sorting a playlist also sets what plays next.
-  If you sort it while a track is playing, next and previous follow the new order. It stops at the end of the
+- Playback carries on through the playlist **in the order shown**, so sorting also sets what plays next. If you
+  change the sort while a track is playing, next and previous follow the new order, even while another playlist is
+  open. If a track appears twice in a playlist, Setlist keeps track of which copy is playing. It stops at the end of the
   playlist and never moves on to another one.
 - The playing track is marked with **♪** and highlighted. When a track starts, the list scrolls so that it is the
   fourth track on screen, which leaves the few before it in view.
@@ -74,8 +74,9 @@ nine. Click **done** when finished. Your changes are saved as you make them.
 ### Sorting and track details
 
 Click a column heading to sort by it. Clicking again reverses the order, and a third click returns to the
-playlist's own order. Tracks with no value for that column always go last. Each playlist remembers its own sort,
-when you switch between playlists and across reloads.
+playlist's own order. Tracks with no value for that column always go last. The sort is one setting for all
+playlists: it stays when you switch playlists and across reloads. After you sort, the list shows the playing track
+(fourth from the top) if it plays from this playlist, and otherwise the top of the newly sorted list.
 
 | Column | Meaning |
 | --- | --- |
@@ -101,7 +102,8 @@ message says so the first time. See [Spotify's limits on newer apps](#spotifys-l
 
 ### Keyboard shortcuts
 
-Shortcuts don't fire while you're typing in a text box such as the playlist search.
+Shortcuts don't fire while you're typing in a text box such as the playlist search. A button you click with the
+mouse doesn't keep the keyboard focus, so `Space` always plays or pauses rather than pressing that button again.
 
 | Key | Action |
 | --- | --- |
@@ -137,14 +139,17 @@ While a track plays, press a number key to send it to that favourite playlist:
 
 ### Emotionify
 
-Right-click a playlist's cover, in the sidebar or in the playlist header, to choose how Setlist keeps it in order:
+Right-click a playlist's cover, in the sidebar or in the playlist header, to choose how Setlist keeps it in order.
+The order in use is ticked; choose it again to turn it off. Turning it off leaves the tracks where they are, and
+new tracks go at the end again.
 
 - **Emotionify** orders tracks by mood: sad and calm first, happy and energetic last. It is the same order as
   sorting by the Energy / valence column.
 - **Reverse Emotionify** is the opposite: happy and energetic first.
-- **Original order** stops keeping the playlist in order. Its tracks stay where they are.
+- **Re-sort now** (when the playlist is emotionified) puts tracks that have drifted out of place back in order, for
+  example ones added from Spotify's own app.
 
-Every playlist starts in **Original order**. Choosing either Emotionify order re-sorts the playlist on Spotify,
+Every playlist starts with Emotionify off. Choosing either order re-sorts the playlist on Spotify,
 after you confirm. **The previous order can't be restored.** Only the tracks that are out of place are moved, one at
 a time, so each keeps its "date added". A large playlist can take a while, and a message shows the progress. If
 Spotify asks Setlist to slow down, it waits and carries on. Tracks without mood data go at the end.
@@ -176,7 +181,7 @@ A playlist with hidden tracks has a **Some tracks are hidden** button above its 
 
 Kept in the browser across reloads and visits:
 
-- your favourites and their order, the sidebar width, the columns you've chosen, each playlist's sort, which playlists are emotionified, the tracks hidden in
+- your favourites and their order, the sidebar width, the columns you've chosen, the sort, which playlists are emotionified, the tracks hidden in
   playlists you can't edit, and your last 7 copies, moves and deletes (for undo);
 - playlists, track details, and BPM, key and mood data, cached so they appear quickly.
 
@@ -243,8 +248,9 @@ npm test                    # watch mode
 npm test -- --watch=false   # single run
 ```
 
-On Node 25 or later, run them with `NODE_OPTIONS=--no-experimental-webstorage`. Without it, Node's own empty
-`localStorage` hides the test browser's, and the tests that use storage fail.
+`npm test` runs Node with `--no-experimental-webstorage`: from Node 25, Node's own (empty) `localStorage` would
+otherwise hide the test browser's. If you run `ng test` directly, set `NODE_OPTIONS=--no-experimental-webstorage`
+yourself.
 
 ### Production build
 

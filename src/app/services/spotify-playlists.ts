@@ -26,6 +26,24 @@ export interface Page<T> {
   next: string | null;
   /** Number of items across all pages. */
   total?: number;
+  /** Index of this page's first item in the whole list. */
+  offset?: number;
+}
+
+/**
+ * Id prefix of placeholder tracks: playlist entries Setlist can't show (removed or unavailable
+ * tracks, which Spotify sends as empty items, and podcast episodes). They are kept in the track
+ * list, hidden from view, so every position matches the one Spotify uses for edits.
+ */
+export const PLACEHOLDER_PREFIX = 'unavailable:';
+
+export function isPlaceholder(t: { id: string }): boolean {
+  return t.id.startsWith(PLACEHOLDER_PREFIX);
+}
+
+/** A track Spotify can play, add or give features for (not a local file, not a placeholder). */
+export function isPlayableId(id: string): boolean {
+  return !id.startsWith('local:') && !id.startsWith(PLACEHOLDER_PREFIX);
 }
 
 /** Smallest image that still covers a 40px thumbnail at 2x (images are sorted largest first). */
@@ -109,12 +127,20 @@ export function playlistItemsUrl(id: string): string {
   return `${API}/playlists/${encodeURIComponent(id)}/items?limit=100&additional_types=track&market=from_token`;
 }
 
-/** Convert one page of playlist items to tracks, skipping nulls (deleted/unavailable entries) and episodes. */
+/**
+ * Convert one page of playlist items to tracks, one per item, so positions match Spotify's.
+ * Items that aren't playable tracks (deleted/unavailable entries, episodes) become placeholders
+ * (see PLACEHOLDER_PREFIX).
+ */
 export function toTracks(page: Page<ApiPlaylistItem>): Track[] {
   const out: Track[] = [];
-  for (const entry of page.items) {
+  for (const [i, entry] of page.items.entries()) {
     const t = entry?.item ?? entry?.track;
-    if (!t || (t.type && t.type !== 'track')) continue;
+    if (!t || (t.type && t.type !== 'track')) {
+      const id = `${PLACEHOLDER_PREFIX}${(page.offset ?? 0) + i}`;
+      out.push({ id, title: '', artists: '', album: '', durationSec: 0, color: colorFor(id), addedAt: entry?.added_at ?? undefined });
+      continue;
+    }
     const id = t.id ?? `local:${t.name}`; // local files have no id
     out.push({
       id,

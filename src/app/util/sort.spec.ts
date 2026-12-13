@@ -33,4 +33,9 @@ describe('sortTracks', () => {
     expect(ids(sortTracks([a, b, c, d], { key: 'bpm', dir: 'asc' }, values))).toBe('bcad');
     expect(ids(sortTracks([a, b, c], { key: 'duration', dir: 'asc' }, () => ({})))).toBe('abc');
   });
+  it('sorts by date added, tracks without a date last', () => {
+    const x = t('x', { addedAt: '2026-03-01T00:00:00Z' }), y = t('y', { addedAt: '2025-12-31T23:00:00Z' }), z = t('z');
+    expect(ids(sortTracks([x, z, y], { key: 'added', dir: 'asc' }, () => ({})))).toBe('yxz');
+    expect(ids(sortTracks([x, z, y], { key: 'added', dir: 'desc' }, () => ({})))).toBe('xyz');
+  });
 });

@@ -8,7 +8,7 @@ export interface Playlist {
   owner: string;
   /** ISO timestamp of last modification, when known. */
   modified?: string;
-  /** Placeholder cover colour (real cover URL later). */
+  /** Colour shown until the cover loads, or instead of it (derived from the id). */
   color: string;
   /** Cover image URL, when the source provides one. */
   imageUrl?: string;

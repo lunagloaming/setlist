@@ -42,6 +42,7 @@ function clampSidebar(px: number): number {
   styleUrl: './app.scss',
   host: {
     '(document:keydown)': 'onKey($event)',
+    '(document:click)': 'dropClickFocus($event)',
     '(window:resize)': 'setWidth(sidebarWidth())',
     '[style.--sidebar-width.px]': 'sidebarWidth()',
   },
@@ -79,6 +80,17 @@ export class App {
     handle.addEventListener('pointerup', end);
     handle.addEventListener('pointercancel', end);
     document.body.classList.add('resizing');
+  }
+
+  /**
+   * A button clicked with the mouse doesn't keep the focus, so the keyboard shortcuts stay with
+   * the player: otherwise Space would press it again (e.g. re-sort by the column just clicked)
+   * instead of play/pause. Buttons reached with Tab keep focus and work with Space as usual.
+   */
+  protected dropClickFocus(e: MouseEvent): void {
+    if (e.detail === 0) return; // a keyboard "click" (Enter/Space on a focused button)
+    const button = (e.target as Element | null)?.closest('button');
+    if (button instanceof HTMLElement && document.activeElement === button) button.blur();
   }
 
   /** Left/right arrows resize the library while the splitter has focus (and don't seek). */

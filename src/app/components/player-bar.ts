@@ -42,8 +42,8 @@ import { Cover } from './cover';
       <!-- The first six favourites: favourite i is key i + 1, in the order of the Favourites list. -->
       @for (p of library.targets(); track p.id; let i = $index) {
         @if (i < 6) {
-          <span class="sw" [class.has]="state.currentTargets()[i]" [style.background]="coverColors.of(p.imageUrl, p.color)"
-            [attr.title]="state.currentTargets()[i] ? 'Already in ' + p.name : p.name">{{ i + 1 }}</span>
+          <span class="sw" [style.background]="coverColors.of(p.imageUrl, p.color)"
+            [attr.title]="p.name">{{ i + 1 }}</span>
         }
       }
     </div>
@@ -71,8 +71,6 @@ import { Cover } from './cover';
     .swatches { display: flex; gap: 10px; justify-content: flex-end; }
     .sw { width: 26px; height: 26px; border-radius: 4px; font-size: 9px; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000;
       display: flex; align-items: flex-end; justify-content: flex-end; padding: 2px 3px; box-sizing: border-box; }
-    /* Bright where the playing track could still go; dimmed where it already is. */
-    .sw.has { opacity: .28; }
   `,
 })
 export class PlayerBar {

@@ -14,7 +14,7 @@ import { TrackActions, UNDO_DEPTH } from './track-actions';
 const track = (id: string): Track => ({ id, title: id, artists: '', album: '', durationSec: 1, color: '#000' });
 
 /** Playlists as plain arrays of track ids. */
-function setup(stored?: unknown, readOnly: string[] = [], insertAt?: (playlistId: string) => number | undefined) {
+function setup(stored?: unknown, readOnly: string[] = [], insertAt?: (playlistId: string) => number | undefined | Promise<never>) {
   localStorage.clear();
   if (stored) localStorage.setItem('setlist.undo', JSON.stringify(stored));
   const lists: { src: string[]; fav: string[]; [k: string]: string[] } = { src: ['a', 'b', 'c'], fav: [] };
@@ -113,6 +113,14 @@ describe('TrackActions key presses', () => {
 });
 
 describe('TrackActions into an emotionified favourite', () => {
+  it('adds at the end if the place by mood cannot be worked out', async () => {
+    const { actions, lists, settle } = setup(undefined, [], () => Promise.reject(new Error('features refused')));
+    lists.fav.push('x', 'z');
+    actions.send(1, true);
+    await settle();
+    expect(lists.fav).toEqual(['x', 'z', 'b']);
+  });
+
   it('inserts at the place Emotionify gives, and undo takes it out again', async () => {
     const { actions, lists, settle } = setup(undefined, [], p => (p === 'fav' ? 1 : undefined));
     lists.fav.push('x', 'z');

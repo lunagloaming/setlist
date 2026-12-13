@@ -26,7 +26,7 @@ export class CoverMenuState {
 
 /** Approximate menu size, to keep it on screen near the window's edges. */
 const MENU_W = 230;
-const MENU_H = 190;
+const MENU_H = 240;
 
 /** The playlist cover's right-click menu: its Emotionify setting. */
 @Component({
@@ -37,18 +37,21 @@ const MENU_H = 190;
         @if (!emotionify.available()) {
           <p class="note">Emotionify needs mood data (energy and valence), which Spotify doesn't give this app.</p>
         }
-        <button role="menuitemradio" [attr.aria-checked]="!mode()" [disabled]="busy()" (click)="choose(undefined)"
-          title="Stop keeping this playlist in order. Its tracks stay where they are now.">
-          <span class="check">{{ !mode() ? '✓' : '' }}</span>Original order
-        </button>
-        <button role="menuitemradio" [attr.aria-checked]="mode() === 'asc'" [disabled]="busy()" (click)="choose('asc')"
-          title="Sad and calm first, happy and energetic last">
+        <button role="menuitemcheckbox" [attr.aria-checked]="mode() === 'asc'" [disabled]="busy()" (click)="choose('asc')"
+          [title]="mode() === 'asc' ? offTip : 'Sad and calm first, happy and energetic last'">
           <span class="check">{{ mode() === 'asc' ? '✓' : '' }}</span>Emotionify
         </button>
-        <button role="menuitemradio" [attr.aria-checked]="mode() === 'desc'" [disabled]="busy()" (click)="choose('desc')"
-          title="Happy and energetic first, sad and calm last">
+        <button role="menuitemcheckbox" [attr.aria-checked]="mode() === 'desc'" [disabled]="busy()" (click)="choose('desc')"
+          [title]="mode() === 'desc' ? offTip : 'Happy and energetic first, sad and calm last'">
           <span class="check">{{ mode() === 'desc' ? '✓' : '' }}</span>Reverse Emotionify
         </button>
+        @if (mode(); as dir) {
+          <hr />
+          <button role="menuitem" [disabled]="busy()" (click)="choose(dir, true)"
+            title="Put tracks that have drifted out of place (e.g. added in another app) back in order">
+            <span class="check"></span>Re-sort now
+          </button>
+        }
       </div>
     }
   `,
@@ -60,6 +63,7 @@ const MENU_H = 190;
     button:hover:not(:disabled), button:focus-visible { background: var(--selected); outline: none; }
     button:disabled { color: var(--muted); cursor: default; }
     .check { width: 20px; color: var(--accent); }
+    hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
     .note { margin: 0; padding: 8px 10px; max-width: 210px; font-size: 12px; color: var(--muted); }
   `,
   host: {
@@ -87,11 +91,17 @@ export class CoverMenu {
     return { x: Math.min(m.x, innerWidth - MENU_W), y: Math.min(m.y, innerHeight - MENU_H) };
   });
 
-  protected choose(dir: EmotionifyDir | undefined): void {
+  protected readonly offTip = 'Turn off: new tracks go at the end, and the current order stays as it is';
+
+  /**
+   * Choose an order. Choosing the one already on turns it off (tracks stay where they are);
+   * `again` re-sorts into the order it already has instead.
+   */
+  protected choose(dir: EmotionifyDir, again = false): void {
     const id = this.menu.open()?.playlistId;
     this.menu.close();
-    if (!id || dir === this.mode()) return;
-    if (!dir) return this.emotionify.disable(id);
+    if (!id) return;
+    if (dir === this.mode() && !again) return this.emotionify.disable(id);
     const name = [...this.library.targets(), ...this.library.sources()].find(p => p.id === id)?.name ?? 'this playlist';
     const order = dir === 'asc' ? 'Emotionify' : 'Reverse Emotionify';
     if (!confirm(`Re-sort “${name}” on Spotify into ${order} order?\n\nIts current order can't be restored afterwards.`)) return;

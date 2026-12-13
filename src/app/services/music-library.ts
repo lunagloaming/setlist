@@ -16,9 +16,8 @@ export interface ReorderProgress {
 }
 
 /**
- * Seam between the UI and wherever music data lives. The dummy
- * implementation is replaced by a Spotify-backed one (PKCE auth,
- * Web API, IndexedDB cache) in a later phase.
+ * Seam between the UI and wherever music data lives: SpotifyLibrary in the app (Web API, with
+ * IndexedDB caches), DummyLibrary for offline development and tests.
  */
 export abstract class MusicLibrary {
   /** Favourite playlists, in order; array index + 1 is the shortcut number. */
@@ -61,7 +60,12 @@ export abstract class MusicLibrary {
    * missing now rather than in the background. Rejects if the source can't provide them at all.
    */
   abstract ensureFeatures(ids: string[]): Promise<ReadonlyMap<string, TrackFeatures>>;
-  /** A playlist's tracks in the source's own order, hidden ones included (positions match the source). */
+  /** Load whatever audio features for these tracks are cached locally (no network). */
+  async loadCachedFeatures(_ids: string[]): Promise<void> {}
+  /**
+   * A playlist's tracks in the source's own order, hidden ones and placeholders for unplayable
+   * entries included, so positions match the source's (see spotify-playlists PLACEHOLDER_PREFIX).
+   */
   abstract trackList(id: string): Promise<Track[]>;
   /**
    * Rearrange a playlist with single-track moves, one request at a time (see util/emotionify

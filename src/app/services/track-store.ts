@@ -19,7 +19,7 @@ const IMAGE_PREFIX = 'https://i.scdn.co/image/';
 const MAX_BUDGET = 64 * 1024 * 1024;
 const FALLBACK_BUDGET = 32 * 1024 * 1024;
 /** Bump when stored rows gain fields; older entries are then treated as missing and refetched. */
-const FORMAT = 2;
+const FORMAT = 3; // 3: placeholders for unplayable entries, so positions match Spotify's
 /** Features are tiny (~60 bytes each); stop adding past this many tracks. */
 const MAX_FEATURES = 150_000;
 const QUOTA_FRACTION = 0.1;

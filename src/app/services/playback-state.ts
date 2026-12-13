@@ -7,7 +7,8 @@ import { PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
 import { MusicLibrary } from './music-library';
 import { SpotifyPlayer } from './spotify-player';
-import { SORT_KEYS, SortKey, SortState } from '../util/sort';
+import { OptionalColumn, TableColumns } from './table-columns';
+import { SORT_KEYS, SortKey, SortState, sortTracks, SortValues } from '../util/sort';
 
 const SESSION_KEY = 'setlist.session';
 
@@ -15,17 +16,15 @@ const SESSION_KEY = 'setlist.session';
 function introSkip(track: Track): number {
   return Math.floor(track.durationSec * 0.2);
 }
-/** Column sort of each playlist (kept indefinitely, unlike the session). */
-const SORTS_KEY = 'setlist.sorts';
+/** The column sort: one for every playlist, kept indefinitely (unlike the session). */
+const SORT_KEY = 'setlist.sort';
 
-function loadSorts(): Map<string, SortState> {
+function loadSort(): SortState | null {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(SORTS_KEY) ?? '{}');
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return new Map();
-    return new Map(Object.entries(v as Record<string, SortState>).filter(([, so]) =>
-      so && SORT_KEYS.includes(so.key) && (so.dir === 'asc' || so.dir === 'desc')));
+    const so = JSON.parse(localStorage.getItem(SORT_KEY) ?? 'null');
+    return so && SORT_KEYS.includes(so.key) && (so.dir === 'asc' || so.dir === 'desc') ? { key: so.key, dir: so.dir } : null;
   } catch {
-    return new Map();
+    return null;
   }
 }
 
@@ -75,11 +74,15 @@ function loadSession(): Session {
   }
 }
 
-/** UI state: which playlist is shown, and a fake player (no audio yet). */
+/**
+ * Which playlist is shown, the column sort, and playback: the playing track, its position, and the
+ * play queue (the playlist it was started from, in the sorted order the table shows).
+ */
 @Injectable({ providedIn: 'root' })
 export class PlaybackState {
   private readonly library = inject(MusicLibrary);
   private readonly engine = inject(SpotifyPlayer);
+  private readonly columns = inject(TableColumns);
 
   readonly selectedId = signal<string | null>(null);
   readonly selected = signal<PlaylistDetail | null>(null);
@@ -92,28 +95,57 @@ export class PlaybackState {
     return (this.showHidden() && p?.allTracks) || p?.tracks || [];
   });
   readonly hiddenIds = computed(() => new Set(this.selected()?.hiddenIds ?? []));
-  /** Column sort of the open playlist; null is the playlist's natural order. */
-  readonly sort = signal<SortState | null>(null);
-  private readonly sorts = loadSorts();
+  /** The column sort, as chosen (the same for every playlist); null is a playlist's own order. */
+  readonly sort = signal<SortState | null>(loadSort());
+  /** The sort in effect: one on a column that is hidden counts as none. */
+  readonly effectiveSort = computed(() => {
+    const s = this.sort();
+    const col = s?.key;
+    return s && (col === 'title' || col === 'duration' || this.columns.shown()[col as OptionalColumn]) ? s : null;
+  });
+  /** The values a sort can use for a track: loaded audio features, else what the track carries. */
+  readonly sortValues = computed(() => {
+    const feats = this.library.features();
+    return (t: Track): SortValues => {
+      const f = feats.get(t.id);
+      return { bpm: f?.bpm ?? t.bpm, key: f?.key ?? t.key, energy: f?.energy ?? t.energy, valence: f?.valence ?? t.valence };
+    };
+  });
 
+  /**
+   * The playing track. When it was started from a list, this is that list's own entry, so a track
+   * that appears twice is told apart from its other copy.
+   */
   readonly current = signal<Track | null>(null);
-  private queue: Track[] = [];
   readonly isPlaying = signal(false);
   readonly position = signal(0);
   readonly remaining = computed(() => (this.current()?.durationSec ?? 0) - this.position());
 
-  /** Target indexes (0-based) that contain the current track. */
-  readonly currentTargets = computed(() => {
-    const t = this.current();
-    return this.library.targets().map(p => !!t && p.trackIds.includes(t.id));
+  /** Playlist the queue comes from, if it came from one. */
+  private readonly queueSource = signal<string | undefined>(undefined);
+  /** The queue's tracks in their own order: the source playlist as shown, or the list played from. */
+  private readonly queueBase = signal<Track[]>([]);
+  /**
+   * The play queue in play order: a source playlist sorted as the table shows it (so next and
+   * previous follow the screen, even after the sort changes or when another playlist is open).
+   */
+  readonly queue = computed(() => {
+    const base = this.queueBase();
+    return this.queueSource() ? sortTracks(base, this.effectiveSort(), this.sortValues()) : base;
   });
+  /** Where the playing track last was in the queue (a hint for telling duplicates apart). */
+  private readonly queuePos = signal(-1);
+  /** Index of the playing track in the queue, or -1 (e.g. it was taken out of it). */
+  readonly queueIndex = computed(() => {
+    const cur = this.current();
+    return cur ? indexOfEntry(this.queue(), cur, this.queuePos()) : -1;
+  });
+  /** The queue entry that is playing: the exact copy, for highlighting and scrolling to it. */
+  readonly playingEntry = computed(() => this.queue()[this.queueIndex()] ?? null);
 
   private timer: ReturnType<typeof setInterval> | undefined;
   private ticks = 0;
   private unloading = false;
-  private queueSource: string | undefined;
-  /** Where the current track last was in the queue, for when it is removed from it. */
-  private queuePos = -1;
   /** The track list the table is currently showing (identity matters; see play()). */
   private displayed: Track[] | null = null;
 
@@ -173,17 +205,20 @@ export class PlaybackState {
     console.debug('[setlist] restoring playback', { playing: s.playing, elapsedMs: elapsed, resume });
     // After a refresh, a playing track carries on from where it would have got to meanwhile.
     const position = (s.position ?? 0) + (catchUp ? Math.floor(elapsed / 1000) : 0);
-    this.queue = [track];
-    this.queueSource = s.queueSource;
+    this.queueBase.set([track]);
+    this.queueSource.set(s.queueSource);
     this.current.set(track);
     this.position.set(Math.max(0, Math.min(position, track.durationSec - (resume ? 1 : 0))));
     // Playing resumes only once the player confirms it; if the browser blocks autoplay we stay paused.
     if (resume) void this.engine.play(track.id, this.position() * 1000).catch(() => {});
   }
 
-  /** Once the library knows the playlist the queue came from, load it so next/previous work. */
+  /**
+   * Once the library knows the playlist the queue came from, load it so next/previous work, in the
+   * current sort (with the cached audio features a sort on them needs).
+   */
   private restoreQueue(): void {
-    const source = this.queueSource;
+    const source = this.queueSource();
     if (!source) return;
     let done = false;
     effect(() => {
@@ -196,8 +231,9 @@ export class PlaybackState {
         this.library.getPlaylist(source).then(d => {
           const cur = this.current();
           // Only if nothing else has taken over the queue meanwhile.
-          if (this.queueSource === source && cur && this.queue.length === 1 && d.tracks.some(t => t.id === cur.id)) {
-            this.queue = d.tracks;
+          if (this.queueSource() === source && cur && this.queueBase().length === 1 && d.tracks.some(t => t.id === cur.id)) {
+            this.queueBase.set(d.tracks);
+            void this.library.loadCachedFeatures(d.tracks.map(t => t.id));
           }
         }, err => console.warn('Could not restore the play queue', err));
       });
@@ -208,7 +244,7 @@ export class PlaybackState {
     if (this.unloading) return;
     const cur = this.current();
     this.save(cur
-      ? { track: cur, queueSource: this.queueSource, position: this.position(), playing: this.isPlaying() }
+      ? { track: cur, queueSource: this.queueSource(), position: this.position(), playing: this.isPlaying() }
       : { track: undefined, queueSource: undefined, position: undefined, playing: undefined });
   }
 
@@ -220,8 +256,6 @@ export class PlaybackState {
   }
 
   async select(id: string): Promise<void> {
-    // Each playlist keeps its own column sort.
-    if (this.selectedId() !== id) this.sort.set(this.sorts.get(id) ?? null);
     if (this.selectedId() !== id) this.showHidden.set(false);
     this.selectedId.set(id);
     this.save({ playlistId: id });
@@ -256,38 +290,37 @@ export class PlaybackState {
 
   private setSort(s: SortState | null): void {
     this.sort.set(s);
-    const id = this.selectedId();
-    if (!id) return;
-    if (s) this.sorts.set(id, s); else this.sorts.delete(id);
     try {
-      localStorage.setItem(SORTS_KEY, JSON.stringify(Object.fromEntries(this.sorts)));
+      localStorage.setItem(SORT_KEY, JSON.stringify(s));
     } catch { /* only for this session */ }
   }
 
   /**
-   * The table tells us the order the open playlist is displayed in (sorted or not). If that is the
-   * playlist being played from, it becomes the queue, so next/previous and a track ending on its
-   * own follow what is on screen, including when the sort changes mid-track.
+   * The table tells us what it shows for the open playlist (sorted or not). If that is the playlist
+   * being played from, its tracks become the queue's (they change when the playlist is edited or
+   * reloaded), so next/previous and a track ending on its own follow what is on screen.
    */
   setDisplayed(playlistId: string | null, tracks: Track[]): void {
     this.displayed = tracks;
-    if (playlistId && playlistId === this.queueSource && tracks.length) {
-      this.queue = tracks;
-      const cur = this.current();
-      const i = cur ? tracks.findIndex(t => t.id === cur.id) : -1;
-      if (i >= 0) this.queuePos = i;
-    }
+    if (playlistId && playlistId === this.queueSource() && tracks.length) this.queueBase.set(this.shownTracks());
   }
 
+  /**
+   * Play `track` from the list `from`. If that is the open playlist (as the table shows it), the
+   * playlist becomes the queue's source; otherwise the list itself is the queue.
+   */
   play(track: Track, from: Track[] = this.displayed ?? this.shownTracks(), position = 0): void {
-    if (from !== this.queue) {
-      // Remember where the queue came from (only known when it is the open playlist).
-      const fromOpenPlaylist = from === this.displayed || from === this.shownTracks();
-      this.queueSource = fromOpenPlaylist ? (this.selected()?.id ?? undefined) : undefined;
-    }
-    this.queue = from;
-    this.queuePos = from.findIndex(t => t.id === track.id);
+    const fromOpenPlaylist = from === this.displayed || from === this.shownTracks();
+    const source = fromOpenPlaylist ? (this.selected()?.id ?? undefined) : undefined;
+    this.queueSource.set(source);
+    this.queueBase.set(source ? this.shownTracks() : from);
+    this.playEntry(track, position);
+  }
+
+  /** Start a queue entry (the queue itself unchanged). */
+  private playEntry(track: Track, position: number): void {
     this.current.set(track);
+    this.queuePos.set(indexOfEntry(this.queue(), track, -1));
     this.position.set(position);
     this.setPlaying(true);
     this.engine.play(track.id, position * 1000).catch(() => this.setPlaying(false));
@@ -300,8 +333,10 @@ export class PlaybackState {
 
   /** The playlist the current track is being played from, if known. */
   get playingFrom(): string | undefined {
-    return this.queueSource;
+    return this.queueSource();
   }
+  /** The same, as a signal for templates. */
+  readonly playingFromId = this.queueSource.asReadonly();
 
   /** The playlist changed in the library's cache (no network needed): show it as it now is. */
   async reload(id: string): Promise<void> {
@@ -399,15 +434,14 @@ export class PlaybackState {
    * that followed it, or stop if it was the last one. Does nothing if something else is playing.
    */
   movedAway(track: Track, sourceId: string): void {
-    if (this.current()?.id !== track.id || this.queueSource !== sourceId) return;
-    const i = this.queue[this.queuePos]?.id === track.id ? this.queuePos : this.queue.findIndex(t => t.id === track.id);
-    if (i >= 0) {
-      this.queue = this.queue.filter((_, j) => j !== i);
-      this.queuePos = i;
-    }
-    const n = this.queue[this.queuePos];
+    if (this.current()?.id !== track.id || this.queueSource() !== sourceId) return;
+    const queue = this.queue();
+    const i = this.queueIndex();
+    const n = i >= 0 ? queue[i + 1] : undefined;
+    // Take it out of the queue now; the reloaded playlist will agree.
+    if (i >= 0) this.queueBase.update(b => b.filter(t => t !== queue[i]));
     if (n) {
-      this.play(n, this.queue, introSkip(n)); // straight after a move or delete: the user is skipping through
+      this.playEntry(n, introSkip(n)); // straight after a move or delete: the user is skipping through
     } else {
       this.setPlaying(false);
       void this.engine.pause();
@@ -419,17 +453,18 @@ export class PlaybackState {
    * a fifth of the way in, as when the user steps (a track that follows one ending starts at 0).
    */
   private step(delta: number, skipIntro = false): boolean {
-    const cur = this.current();
-    const i = cur ? this.queue.findIndex(t => t.id === cur.id) : -1;
+    const queue = this.queue();
+    const i = this.queueIndex();
+    const pos = this.queuePos();
     let n: Track | undefined;
-    if (i < 0 && cur && this.queuePos >= 0) {
-      // The playing track was taken out of the queue (moved to another playlist): what followed it
-      // now sits where it was, and what preceded it is just before.
-      n = this.queue[delta > 0 ? this.queuePos : this.queuePos - 1];
-    } else {
-      n = this.queue[i + delta];
+    if (i < 0 && this.current() && pos >= 0) {
+      // The playing track was taken out of the queue (e.g. hidden in its playlist): what followed
+      // it now sits where it was, and what preceded it is just before.
+      n = queue[delta > 0 ? pos : pos - 1];
+    } else if (i >= 0) {
+      n = queue[i + delta];
     }
-    if (n) this.play(n, this.queue, skipIntro ? introSkip(n) : 0);
+    if (n) this.playEntry(n, skipIntro ? introSkip(n) : 0);
     return !!n;
   }
 
@@ -448,4 +483,15 @@ export class PlaybackState {
       }, 1000);
     }
   }
+}
+
+/**
+ * Where `track` is in `list`: the very entry if it is there (copies of a track that appears twice
+ * are different entries), else the copy at `hint`, else the first copy; -1 if absent.
+ */
+export function indexOfEntry(list: Track[], track: Track, hint: number): number {
+  const exact = list.indexOf(track);
+  if (exact >= 0) return exact;
+  if (list[hint]?.id === track.id) return hint;
+  return list.findIndex(t => t.id === track.id);
 }
