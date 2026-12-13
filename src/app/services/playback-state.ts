@@ -11,8 +11,13 @@ import { SORT_KEYS, SortKey, SortState } from '../util/sort';
 
 const SESSION_KEY = 'setlist.session';
 
-/** A playing track resumes after a refresh only if it was saved this recently (ms). */
-const RESUME_WINDOW = 30_000;
+/** Saved state older than this (ms) is discarded: the next visit starts afresh. */
+const SESSION_MAX_AGE = 30 * 60_000;
+/**
+ * A playing track that comes back within this long (ms) carries on from where it would have got to
+ * meanwhile (a refresh); after a longer gap it picks up where it was left.
+ */
+const CATCH_UP_WINDOW = 30_000;
 /** While playing, save the position this often (in ticks of one second). */
 const SAVE_EVERY = 5;
 
@@ -27,7 +32,7 @@ interface Session {
   playing?: boolean;
   /** Column sort of the open playlist. */
   sort?: SortState;
-  /** Epoch ms when position/playing were saved. */
+  /** Epoch ms of the last save (of anything). */
   savedAt?: number;
 }
 
@@ -35,6 +40,9 @@ function loadSession(): Session {
   try {
     const v = JSON.parse(localStorage.getItem(SESSION_KEY) ?? '{}');
     if (!v || typeof v !== 'object') return {};
+    // Too old (or from before saves were dated): start afresh.
+    const age = typeof v.savedAt === 'number' ? Date.now() - v.savedAt : NaN;
+    if (!(age >= 0 && age < SESSION_MAX_AGE)) return {};
     const s: Session = {};
     if (typeof v.playlistId === 'string') s.playlistId = v.playlistId;
     const so = v.sort;
@@ -45,8 +53,8 @@ function loadSession(): Session {
       if (typeof v.queueSource === 'string') s.queueSource = v.queueSource;
       if (typeof v.position === 'number') s.position = v.position;
       s.playing = v.playing === true;
-      if (typeof v.savedAt === 'number') s.savedAt = v.savedAt;
     }
+    s.savedAt = v.savedAt;
     return s;
   } catch {
     return {};
@@ -146,10 +154,11 @@ export class PlaybackState {
     if (!s.track) return;
     const track = s.track;
     const elapsed = Date.now() - (s.savedAt ?? 0);
-    const resume = s.playing === true && elapsed >= 0 && elapsed < RESUME_WINDOW;
+    const resume = s.playing === true;
+    const catchUp = resume && elapsed >= 0 && elapsed < CATCH_UP_WINDOW;
     console.debug('[setlist] restoring playback', { playing: s.playing, elapsedMs: elapsed, resume });
-    // A playing track carries on from where it would have got to during the refresh.
-    const position = (s.position ?? 0) + (resume ? Math.floor(elapsed / 1000) : 0);
+    // After a refresh, a playing track carries on from where it would have got to meanwhile.
+    const position = (s.position ?? 0) + (catchUp ? Math.floor(elapsed / 1000) : 0);
     this.queue = [track];
     this.queueSource = s.queueSource;
     this.current.set(track);
@@ -185,12 +194,12 @@ export class PlaybackState {
     if (this.unloading) return;
     const cur = this.current();
     this.save(cur
-      ? { track: cur, queueSource: this.queueSource, position: this.position(), playing: this.isPlaying(), savedAt: Date.now() }
-      : { track: undefined, queueSource: undefined, position: undefined, playing: undefined, savedAt: undefined });
+      ? { track: cur, queueSource: this.queueSource, position: this.position(), playing: this.isPlaying() }
+      : { track: undefined, queueSource: undefined, position: undefined, playing: undefined });
   }
 
   private save(patch: Session): void {
-    this.session = { ...this.session, ...patch };
+    this.session = { ...this.session, ...patch, savedAt: Date.now() };
     try {
       localStorage.setItem(SESSION_KEY, JSON.stringify(this.session));
     } catch { /* storage full or disabled: just don't remember */ }
