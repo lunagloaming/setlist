@@ -25,6 +25,11 @@ export abstract class MusicLibrary {
   abstract readonly targets: Signal<Playlist[]>;
   /** Everything else, searchable. */
   abstract readonly sources: Signal<Playlist[]>;
+  /**
+   * How far the check of the whole library has got (0..1), while one runs (as after a page load):
+   * the playlist list, then the tracks of playlists that changed. Null when none is running.
+   */
+  abstract readonly progress: Signal<number | null>;
   /** True while asynchronous API calls are in flight. */
   abstract readonly busy: Signal<boolean>;
   /** Total runtime in seconds by playlist id, for playlists where it is known. */

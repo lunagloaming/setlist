@@ -42,12 +42,16 @@ Share, then **Add to Home Screen**. It still needs a connection and your Spotify
 Drag the divider between the sidebar and the playlist view to make the sidebar wider or narrower. Double-click
 the divider to reset it. You can also focus it with `Tab` and use `←` / `→`. The width is remembered.
 
-Playlists load in the background, so a large library fills in over a few moments. Each time you open a playlist,
+Playlists load in the background, so a large library fills in over a few moments. After each page load Setlist
+checks your whole library for changes. A thin bar along the top of the sidebar shows how far it has got: first the
+list of playlists, then the tracks of any that changed. It fades away when the check is done. Each time you open a playlist,
 Setlist checks with Spotify whether it has changed since it was cached, and reloads it if so.
 
 ### Playing music
 
-- Click a track to play it. It starts a fifth of the way in, which skips most intros.
+- Click a track to play it. It starts a fifth of the way in, which skips most intros. So does a track you skip to
+  with `↑` / `↓` or the previous and next buttons, and the track that plays after a move or delete. A track that
+  follows one that ended on its own plays from the start.
 - The **▶** button above the track list plays the playlist from its first track.
 - Playback carries on through the playlist **in the order shown**, so sorting a playlist also sets what plays next.
   If you sort it while a track is playing, next and previous follow the new order. It stops at the end of the

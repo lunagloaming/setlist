@@ -16,6 +16,7 @@ export class DummyLibrary extends MusicLibrary {
   private readonly favouriteIds = signal<string[]>(TARGETS.map(p => p.id));
 
   readonly busy = signal(false);
+  readonly progress = signal<number | null>(null);
   readonly durations = signal<ReadonlyMap<string, number>>(new Map(this.all.map(p => {
     const pool = new Map(TRACK_POOL.map(t => [t.id, t.durationSec]));
     return [p.id, p.trackIds.reduce((s, id) => s + (pool.get(id) ?? 0), 0)] as const;

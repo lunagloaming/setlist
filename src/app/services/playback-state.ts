@@ -10,6 +10,11 @@ import { SpotifyPlayer } from './spotify-player';
 import { SORT_KEYS, SortKey, SortState } from '../util/sort';
 
 const SESSION_KEY = 'setlist.session';
+
+/** Where a track starts when the user picks or skips to it: a fifth of the way in, past most intros. */
+function introSkip(track: Track): number {
+  return Math.floor(track.durationSec * 0.2);
+}
 /** Column sort of each playlist (kept indefinitely, unlike the session). */
 const SORTS_KEY = 'setlist.sorts';
 
@@ -290,7 +295,7 @@ export class PlaybackState {
 
   /** Clicking a track starts it a fifth of the way in. */
   playClicked(track: Track, from: Track[] = this.displayed ?? this.shownTracks()): void {
-    this.play(track, from, Math.floor(track.durationSec * 0.2));
+    this.play(track, from, introSkip(track));
   }
 
   /** The playlist the current track is being played from, if known. */
@@ -354,8 +359,8 @@ export class PlaybackState {
    * Neighbouring track in the queue: the playlist the current track was started from, in the order
    * it was shown. Never wraps and never leaves that playlist; returns false at either end.
    */
-  next(): boolean { return this.step(1); }
-  prev(): boolean { return this.step(-1); }
+  next(): boolean { return this.step(1, true); }
+  prev(): boolean { return this.step(-1, true); }
 
   seek(sec: number): void {
     this.position.set(sec);
@@ -402,15 +407,18 @@ export class PlaybackState {
     }
     const n = this.queue[this.queuePos];
     if (n) {
-      this.play(n, this.queue);
+      this.play(n, this.queue, introSkip(n)); // straight after a move or delete: the user is skipping through
     } else {
       this.setPlaying(false);
       void this.engine.pause();
     }
   }
 
-  /** Move to the previous/next track in the queue; false if there isn't one. */
-  private step(delta: number): boolean {
+  /**
+   * Move to the previous/next track in the queue; false if there isn't one. `skipIntro`: start it
+   * a fifth of the way in, as when the user steps (a track that follows one ending starts at 0).
+   */
+  private step(delta: number, skipIntro = false): boolean {
     const cur = this.current();
     const i = cur ? this.queue.findIndex(t => t.id === cur.id) : -1;
     let n: Track | undefined;
@@ -421,7 +429,7 @@ export class PlaybackState {
     } else {
       n = this.queue[i + delta];
     }
-    if (n) this.play(n, this.queue);
+    if (n) this.play(n, this.queue, skipIntro ? introSkip(n) : 0);
     return !!n;
   }
 

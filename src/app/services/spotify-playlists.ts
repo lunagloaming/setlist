@@ -24,6 +24,8 @@ export interface ApiPlaylist {
 export interface Page<T> {
   items: (T | null)[];
   next: string | null;
+  /** Number of items across all pages. */
+  total?: number;
 }
 
 /** Smallest image that still covers a 40px thumbnail at 2x (images are sorted largest first). */

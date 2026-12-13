@@ -45,6 +45,9 @@ function featuresRefusedRecently(): boolean {
   }
 }
 
+/** Share of the library-check progress bar given to fetching the playlist list (the rest is tracks). */
+const LIST_SHARE = 0.2;
+
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** A Spotify Web API request that came back with an error status. */
@@ -135,6 +138,17 @@ export class SpotifyLibrary extends MusicLibrary {
 
   /** Tracks "removed" from playlists we can't edit; see removeTrack(). */
   private readonly hidden = new HiddenTracks();
+
+  readonly progress = signal<number | null>(null);
+  /** Background track jobs of the current library check, and those finished (or loaded another way). */
+  private trackJobs = new Set<string>();
+  private readonly trackJobsDone = new Set<string>();
+
+  private trackJobDone(id: string): void {
+    if (!this.trackJobs.has(id) || this.trackJobsDone.has(id)) return;
+    this.trackJobsDone.add(id);
+    this.progress.set(LIST_SHARE + (1 - LIST_SHARE) * (this.trackJobsDone.size / this.trackJobs.size));
+  }
 
   private readonly inFlight = signal(0);
   readonly busy = computed(() => this.inFlight() > 0);
@@ -506,6 +520,7 @@ export class SpotifyLibrary extends MusicLibrary {
     const stored = await this.fromStore(id).catch(() => null);
     if (stored) return stored;
     this.trackWorker?.postMessage({ type: 'skip', id } satisfies TracksWorkerMessage);
+    this.trackJobDone(id); // the worker drops it; loaded here instead
     const tracks = await this.fetchTracks(id);
     this.persist(id, snapshotId, tracks);
     return tracks;
@@ -570,7 +585,10 @@ export class SpotifyLibrary extends MusicLibrary {
       .map(([id, snapshotId], i) => ({ id, snapshotId, rank: fav.get(id) ?? fav.size + i }))
       .sort((a, b) => a.rank - b.rank)
       .map(({ id, snapshotId }) => ({ id, snapshotId }));
-    if (!jobs.length) return;
+    if (!jobs.length) return this.progress.set(null);
+    this.trackJobs = new Set(jobs.map(j => j.id));
+    this.trackJobsDone.clear();
+    this.progress.set(LIST_SHARE);
 
     await new Promise<void>(resolve => {
       const worker = new Worker(new URL('../workers/tracks.worker', import.meta.url), { type: 'module' });
@@ -580,12 +598,15 @@ export class SpotifyLibrary extends MusicLibrary {
         worker.terminate();
         if (this.trackWorker === worker) this.trackWorker = null;
         this.inFlight.update(n => n - 1);
+        this.trackJobs = new Set();
+        this.progress.set(null);
         resolve();
       };
       worker.onmessage = ({ data }: MessageEvent<TracksReply>) => {
         switch (data.type) {
           case 'tracks': {
             const { id, snapshotId, sec, modified, tracks } = data;
+            this.trackJobDone(id);
             if (this.snapshots.get(id) !== snapshotId) break; // the playlist has moved on
             this.recordSeconds(id, snapshotId, sec, modified);
             if (!tracks) {
@@ -631,26 +652,38 @@ export class SpotifyLibrary extends MusicLibrary {
       }
 
       const seen = new Set<string>();
+      this.progress.set(0);
       const firstPage = await this.get<Page<ApiPlaylist>>(FIRST_PAGE_URL);
       const first = toCached(firstPage, seen);
+      const total = firstPage.total ?? 0;
+      const listProgress = (n: number) => this.progress.set(total ? LIST_SHARE * Math.min(1, n / total) : 0);
+      listProgress(first.length);
       if (!cached.length) this.setList(first);
       if (!firstPage.next) {
         this.setList(first);
         await cache?.sync(first).catch(err => console.warn('Playlist cache write failed', err));
-        void this.loadAllTracks().catch(err => console.warn('Background track load failed', err));
+        void this.loadAllTracks()
+          .catch(err => console.warn('Background track load failed', err))
+          .finally(() => { if (!this.trackJobs.size) this.progress.set(null); });
         return;
       }
 
       const token = SpotifyAuth.accessToken();
       if (!token) throw new Error('No access token for background load');
-      await this.loadRest(token, firstPage.next, first, !cached.length);
-      void this.loadAllTracks().catch(err => console.warn('Background track load failed', err));
+      await this.loadRest(token, firstPage.next, first, !cached.length, listProgress);
+      void this.loadAllTracks()
+          .catch(err => console.warn('Background track load failed', err))
+          .finally(() => { if (!this.trackJobs.size) this.progress.set(null); });
+    } catch (err) {
+      this.progress.set(null);
+      throw err;
     } finally {
       this.inFlight.update(n => n - 1);
     }
   }
 
-  private loadRest(token: string, next: string, first: CachedPlaylist[], progressive: boolean): Promise<void> {
+  private loadRest(token: string, next: string, first: CachedPlaylist[], progressive: boolean,
+    loaded: (n: number) => void): Promise<void> {
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('../workers/playlists.worker', import.meta.url), { type: 'module' });
       const fresh = [...first];
@@ -662,6 +695,7 @@ export class SpotifyLibrary extends MusicLibrary {
         switch (data.type) {
           case 'page':
             fresh.push(...data.items);
+            loaded(fresh.length);
             // With nothing cached, fill the list in as pages arrive.
             if (progressive) this.setList(fresh);
             break;

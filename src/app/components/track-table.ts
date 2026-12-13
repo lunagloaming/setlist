@@ -16,6 +16,12 @@ import { InView } from './in-view';
 const ROW_HEIGHT = 47;
 /** A track that starts playing is scrolled to this row on screen (0-based: the 4th). */
 const PLAYING_ROW = 3;
+/**
+ * A sort on BPM, key or mood needs those values first: until they've loaded (or this many ms have
+ * passed), the list isn't shown, so it doesn't appear in one order and then jump to another.
+ */
+const MAX_SORT_WAIT_MS = 2000;
+const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
 
 @Component({
   selector: 'app-track-table',
@@ -66,8 +72,10 @@ const PLAYING_ROW = 3;
         }
       </span>
     </div>
-    <div class="body" #body>
-      @for (t of sorted(); track $index; let i = $index) {
+    <div class="body" #body (wheel)="userScrolled = true" (touchmove)="userScrolled = true"
+      (pointerdown)="$event.target === $event.currentTarget && (userScrolled = true)">
+      @if (waiting()) { <p class="waiting" role="status">Sorting…</p> }
+      @for (t of waiting() ? [] : sorted(); track $index; let i = $index) {
         @let f = library.features().get(t.id);
         @let bpm = f?.bpm ?? t.bpm;
         @let key = f?.key ?? t.key;
@@ -125,6 +133,7 @@ const PLAYING_ROW = 3;
       margin: 0 8px; padding: 0 8px; }
     .body { overflow-y: auto; flex: 1; padding: 8px; }
     .body .row { height: 47px; cursor: default; }
+    .waiting { margin: 8px 16px; font-size: 13px; color: var(--muted); }
     .body .row:hover { background: var(--hover); }
     .row.playing { background: var(--selected); color: var(--accent); }
     .row.hidden { opacity: .5; }
@@ -169,6 +178,11 @@ export class TrackTable {
   private reportTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly body = viewChild.required<ElementRef<HTMLElement>>('body');
   private readonly injector = inject(Injector);
+  /** Waiting for the values a feature sort needs before showing the list. */
+  protected readonly waiting = signal(false);
+  private waitSeq = 0;
+  /** The user has scrolled the list since it was last scrolled to the playing track. */
+  protected userScrolled = false;
 
   /** The tracks in displayed order: the playlist's own order, or sorted by a column. */
   protected readonly sorted = computed(() => {
@@ -188,18 +202,49 @@ export class TrackTable {
     });
     // The player follows what is displayed (see PlaybackState.setDisplayed).
     effect(() => this.state.setDisplayed(this.state.selected()?.id ?? null, this.sorted()));
-    // A track that starts playing is brought to the 4th row on screen (the browser stops at the list's ends).
-    // Once per track: if its playlist is still loading (as after a refresh), as soon as it shows up.
+    // Sorted by BPM, key or mood: load those values before showing the list (see MAX_SORT_WAIT_MS).
+    // Only when a playlist is opened or that sort is chosen, not when the open playlist changes
+    // (a track moved in or out), which would blank the list and lose the scroll position.
+    let waitedFor = '';
+    effect(() => {
+      const tracks = this.tracks();
+      const s = this.sort();
+      const what = `${this.state.selectedId()}|${s?.key}`;
+      if (!s || !FEATURE_SORTS.includes(s.key) || !tracks.length) {
+        if (!tracks.length) waitedFor = ''; // a playlist still loading: wait once its tracks arrive
+        ++this.waitSeq;
+        return this.waiting.set(false);
+      }
+      if (what === waitedFor) return;
+      waitedFor = what;
+      const seq = ++this.waitSeq;
+      untracked(() => {
+        this.waiting.set(true);
+        const done = () => { if (seq === this.waitSeq) this.waiting.set(false); };
+        setTimeout(done, MAX_SORT_WAIT_MS);
+        this.library.ensureFeatures(tracks.map(t => t.id)).then(done, done);
+      });
+    });
+    // The playing track is kept at the 4th row on screen (the browser stops at the list's ends): when
+    // it starts, when its playlist shows up (as after a refresh), and when the order changes under it
+    // (a sort, or values arriving), unless the user has scrolled the list since.
     const playingId = computed(() => this.state.current()?.id);
-    let scrolledTo: string | undefined;
+    let pinned: { id: string; index: number } | undefined;
     effect(() => {
       const id = playingId();
-      if (!id || id === scrolledTo) return;
+      if (!id || this.waiting()) return;
       const i = this.sorted().findIndex(t => t.id === id);
       if (i < 0) return;
-      scrolledTo = id;
+      const sameTrack = pinned?.id === id;
+      if (sameTrack && (pinned!.index === i || this.userScrolled)) {
+        pinned = { id, index: i };
+        return;
+      }
+      pinned = { id, index: i };
+      this.userScrolled = false;
       afterNextRender(() => {
-        this.body().nativeElement.scrollTo({ top: (i - PLAYING_ROW) * ROW_HEIGHT, behavior: 'smooth' });
+        // A new track glides into place; the same track moved by a re-sort is followed at once.
+        this.body().nativeElement.scrollTo({ top: (i - PLAYING_ROW) * ROW_HEIGHT, behavior: sameTrack ? 'auto' : 'smooth' });
       }, { injector: this.injector });
     });
   }
