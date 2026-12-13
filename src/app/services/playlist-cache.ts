@@ -31,6 +31,15 @@ export class PlaylistCache {
     return rows.sort((a, b) => a.position - b.position);
   }
 
+  /** Update one playlist's snapshot and details in place, keeping its position. No-op if absent. */
+  async update(id: string, snapshotId: string, playlist: Playlist): Promise<void> {
+    const tx = this.db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const old = await wrap(store.get(id) as IDBRequest<CachedPlaylist | undefined>);
+    if (old) store.put({ ...old, snapshotId, playlist });
+    await done(tx);
+  }
+
   /**
    * Make the cache match what the API just returned, in one transaction: drop playlists that
    * are gone, discard any whose snapshot_id changed, and store the fresh copies.

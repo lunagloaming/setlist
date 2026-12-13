@@ -197,9 +197,18 @@ export class PlaybackState {
     const known = [...this.library.targets(), ...this.library.sources()].find(p => p.id === id);
     if (known) this.selected.set({ ...known, tracks: [], durationSec: 0 });
     this.loading.set(true);
+    // Meanwhile, check the cached copy is still current; if not, show the reloaded playlist.
+    const changed = this.library.refreshIfChanged(id).catch(err => {
+      console.warn('Could not check playlist for changes', err);
+      return false;
+    });
     try {
       const detail = await this.library.getPlaylist(id);
       if (this.selectedId() === id) this.selected.set(detail);
+      if ((await changed) && this.selectedId() === id) {
+        const fresh = await this.library.getPlaylist(id);
+        if (this.selectedId() === id) this.selected.set(fresh);
+      }
     } catch (err) {
       console.warn('Could not load playlist', err);
     } finally {

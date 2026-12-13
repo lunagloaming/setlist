@@ -6,7 +6,7 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  API, ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  API, ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
@@ -200,12 +200,48 @@ export class SpotifyLibrary extends MusicLibrary {
       const tracks = this.loadTracks(id, snapshotId);
       entry = { snapshotId, tracks };
       this.details.set(id, entry);
-      void tracks.then(t => this.recordRuntime(id, snapshotId, t), () => {});
+      void tracks.then(t => {
+        this.recordRuntime(id, snapshotId, t);
+        if (p.trackCount !== t.length) this.all.update(l => l.map(x => (x.id === id ? { ...x, trackCount: t.length } : x)));
+      }, () => {});
       // Don't cache failures.
       tracks.catch(() => { if (this.details.get(id) === entry) this.details.delete(id); });
     }
     const tracks = await entry.tracks;
     return { ...p, trackIds: tracks.map(t => t.id), tracks, durationSec: tracks.reduce((s, t) => s + t.durationSec, 0) };
+  }
+
+  /**
+   * Fetch just the playlist's current snapshot_id (plus the cheap header fields). If it differs from
+   * the one we hold, adopt it so getPlaylist() reloads the tracks, and refresh the list entry and
+   * the persisted playlist list to match.
+   */
+  override async refreshIfChanged(id: string): Promise<boolean> {
+    const known = this.snapshots.get(id);
+    if (known === undefined) return false;
+    const fields = 'snapshot_id,name,images,owner(id,display_name)';
+    const r = await this.get<Pick<ApiPlaylist, 'snapshot_id' | 'name' | 'images' | 'owner'>>(
+      `${API}/playlists/${encodeURIComponent(id)}?fields=${encodeURIComponent(fields)}`,
+    );
+    // A local edit (applyChange) moved the snapshot on while we asked: that one is newer.
+    if (this.snapshots.get(id) !== known || r.snapshot_id === known) return false;
+    this.snapshots.set(id, r.snapshot_id);
+    this.details.delete(id);
+    this.runtimes.update(m => { const n = new Map(m); n.delete(id); return n; });
+    const old = this.all().find(p => p.id === id);
+    if (old) {
+      const playlist: Playlist = {
+        ...old,
+        name: r.name ?? old.name,
+        owner: r.owner?.display_name ?? r.owner?.id ?? old.owner,
+        ...(r.images !== undefined && { imageUrl: thumbnail(r.images), largeImageUrl: r.images?.[0]?.url }),
+      };
+      this.all.update(l => l.map(p => (p.id === id ? playlist : p)));
+      void PlaylistCache.open()
+        .then(c => c?.update(id, r.snapshot_id, playlist))
+        .catch(err => console.warn('Playlist cache write failed', err));
+    }
+    return true;
   }
 
   async trackPosition(playlistId: string, trackId: string): Promise<number> {

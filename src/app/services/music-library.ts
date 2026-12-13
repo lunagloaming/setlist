@@ -31,6 +31,13 @@ export abstract class MusicLibrary {
    */
   abstract wantFeatures(visible: string[], all: string[]): void;
   abstract getPlaylist(id: string): Promise<PlaylistDetail>;
+  /**
+   * Ask the source whether a playlist changed since its tracks were cached (a quick check, not a
+   * full load). Resolves to true if it did; the next getPlaylist() then loads the new version.
+   */
+  async refreshIfChanged(_id: string): Promise<boolean> {
+    return false;
+  }
   /** Index of the first occurrence of a track in a playlist's own order, or -1. */
   abstract trackPosition(playlistId: string, trackId: string): Promise<number>;
   /** Append a track to the end of a playlist; resolves to the index it was added at. */
