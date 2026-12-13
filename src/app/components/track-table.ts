@@ -32,7 +32,9 @@ import { InView } from './in-view';
         @let key = f?.key ?? t.key;
         @let energy = f?.energy ?? t.energy;
         @let valence = f?.valence ?? t.valence;
-        <div class="row" [class.playing]="state.current()?.id === t.id" (click)="state.playClicked(t, sorted())"
+        <div class="row" [class.playing]="state.current()?.id === t.id" [class.hidden]="state.hiddenIds().has(t.id)"
+          [attr.title]="state.hiddenIds().has(t.id) ? 'Hidden: moved out of a playlist you can’t edit' : null"
+          (click)="state.playClicked(t, sorted())"
           appInView (inViewChange)="seen(i, $event)">
           <span class="num">
             @if (state.current()?.id === t.id) { <span class="note">♪</span> } @else { {{ i + 1 }} }
@@ -67,6 +69,7 @@ import { InView } from './in-view';
     .body .row { height: 47px; cursor: default; }
     .body .row:hover { background: var(--hover); }
     .row.playing { background: var(--selected); color: var(--accent); }
+    .row.hidden { opacity: .5; }
     .num { text-align: center; color: var(--muted); font-size: 13px; }
     .note { color: var(--accent); }
     .title { display: flex; gap: 12px; align-items: center; min-width: 0; }

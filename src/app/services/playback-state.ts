@@ -62,6 +62,14 @@ export class PlaybackState {
   readonly selectedId = signal<string | null>(null);
   readonly selected = signal<PlaylistDetail | null>(null);
   readonly loading = signal(false);
+  /** Show the open playlist's hidden tracks too (dimmed); off again when another playlist opens. */
+  readonly showHidden = signal(false);
+  /** The open playlist's tracks as the table shows them: with or without the hidden ones. */
+  readonly shownTracks = computed(() => {
+    const p = this.selected();
+    return (this.showHidden() && p?.allTracks) || p?.tracks || [];
+  });
+  readonly hiddenIds = computed(() => new Set(this.selected()?.hiddenIds ?? []));
   /** Column sort of the open playlist; null is the playlist's natural order. */
   readonly sort = signal<SortState | null>(null);
 
@@ -191,6 +199,7 @@ export class PlaybackState {
   async select(id: string, keepSort = false): Promise<void> {
     // Sorting belongs to the playlist being viewed.
     if (!keepSort && this.selectedId() !== id) this.setSort(null);
+    if (this.selectedId() !== id) this.showHidden.set(false);
     this.selectedId.set(id);
     this.save({ playlistId: id });
     // Show the header straight away; tracks arrive once loaded (immediately if cached).
@@ -242,10 +251,10 @@ export class PlaybackState {
     }
   }
 
-  play(track: Track, from: Track[] = this.displayed ?? this.selected()?.tracks ?? [], position = 0): void {
+  play(track: Track, from: Track[] = this.displayed ?? this.shownTracks(), position = 0): void {
     if (from !== this.queue) {
       // Remember where the queue came from (only known when it is the open playlist).
-      const fromOpenPlaylist = from === this.displayed || from === this.selected()?.tracks;
+      const fromOpenPlaylist = from === this.displayed || from === this.shownTracks();
       this.queueSource = fromOpenPlaylist ? (this.selected()?.id ?? undefined) : undefined;
     }
     this.queue = from;
@@ -257,7 +266,7 @@ export class PlaybackState {
   }
 
   /** Clicking a track starts it a fifth of the way in. */
-  playClicked(track: Track, from: Track[] = this.displayed ?? this.selected()?.tracks ?? []): void {
+  playClicked(track: Track, from: Track[] = this.displayed ?? this.shownTracks()): void {
     this.play(track, from, Math.floor(track.durationSec * 0.2));
   }
 
@@ -273,9 +282,18 @@ export class PlaybackState {
     if (this.selectedId() === id) this.selected.set(detail);
   }
 
+  /** Forget what we hid in the open playlist, so it shows as Spotify has it again. */
+  async resetHidden(): Promise<void> {
+    const id = this.selectedId();
+    if (!id) return;
+    this.library.resetHidden(id);
+    this.showHidden.set(false);
+    await this.reload(id);
+  }
+
   /** Start the open playlist from the top of what is displayed. */
   playFirst(): void {
-    const first = (this.displayed ?? this.selected()?.tracks)?.[0];
+    const first = (this.displayed ?? this.shownTracks())[0];
     if (first) this.play(first);
   }
 

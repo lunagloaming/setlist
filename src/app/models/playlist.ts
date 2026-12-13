@@ -21,8 +21,12 @@ export interface Playlist {
 
 /** Playlist with its tracks resolved. */
 export interface PlaylistDetail extends Playlist {
+  /** The tracks shown: Spotify's list without any we hid (see MusicLibrary.removeTrack). */
   tracks: Track[];
   durationSec: number;
+  /** Only when some of its tracks are hidden: every track in Spotify's order, and the hidden ids. */
+  allTracks?: Track[];
+  hiddenIds?: string[];
 }
 
 import type { Track } from './track';

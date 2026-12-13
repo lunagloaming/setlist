@@ -89,7 +89,7 @@ export class App {
   /**
    * Left/right arrows rewind/advance by 20% of the current track (10 seconds with shift); up/down arrows
    * go to the previous/next track; space toggles play/pause; 1-9 move (shift: copy) the playing track
-   * to that favourite; Ctrl+Z undoes that.
+   * to that favourite; Delete removes it from the playlist it is playing from; Ctrl+Z undoes those.
    */
   protected onKey(e: KeyboardEvent): void {
     const typing = !!(e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]');
@@ -107,6 +107,14 @@ export class App {
       if (typing || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
       e.preventDefault();
       if (!e.repeat) this.actions.send(Number(digit), e.shiftKey);
+      return;
+    }
+
+    // Delete: take the playing track out of the playlist it is playing from.
+    if (e.key === 'Delete') {
+      if (typing || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      if (!e.repeat) this.actions.delete();
       return;
     }
 

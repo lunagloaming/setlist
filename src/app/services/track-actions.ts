@@ -8,14 +8,17 @@ import { MusicLibrary } from './music-library';
 import { PlaybackState } from './playback-state';
 import { Toasts } from './toasts';
 
-/** One copy or move, with what is needed to reverse it exactly. */
+/** One copy, move or delete, with what is needed to reverse it exactly. */
 interface Action {
-  kind: 'copy' | 'move';
+  kind: 'copy' | 'move' | 'delete';
   track: Track;
-  /** Moves only: where the track was removed from, and at what index. */
+  /** Moves and deletes: where the track was removed from, and at what index. */
   sourceId?: string;
   sourcePos?: number;
-  targetId: string;
+  /** Moves and deletes: the source couldn't be edited, so the track was hidden there instead of removed. */
+  hidden?: boolean;
+  /** Copies and moves: the favourite it went to. */
+  targetId?: string;
   /** Index it was appended at, or undefined if the target already had it (so nothing was added). */
   targetPos?: number;
 }
@@ -30,7 +33,9 @@ function loadUndo(): Action[] {
     const v = JSON.parse(localStorage.getItem(UNDO_KEY) ?? '[]');
     if (!Array.isArray(v)) return [];
     return v
-      .filter(a => a && (a.kind === 'copy' || a.kind === 'move') && a.track?.id && typeof a.targetId === 'string')
+      .filter(a => a && a.track?.id && (a.kind === 'delete'
+        ? typeof a.sourceId === 'string'
+        : (a.kind === 'copy' || a.kind === 'move') && typeof a.targetId === 'string'))
       .slice(-UNDO_DEPTH);
   } catch {
     return [];
@@ -54,6 +59,11 @@ export class TrackActions {
   /** Favourite number `n` (1-based, as on its badge): copy (shift) or move the playing track there. */
   send(n: number, copy: boolean): void {
     this.enqueue(() => this.doSend(n, copy));
+  }
+
+  /** Delete key: take the playing track out of the playlist it is playing from. */
+  delete(): void {
+    this.enqueue(() => this.doDelete());
   }
 
   undo(): void {
@@ -118,36 +128,58 @@ export class TrackActions {
     if (sourcePos < 0) return void this.toasts.show(`This track is no longer in “${this.name(source)}”`, 'edit');
     // Add first: if the removal then fails, the track is in both places rather than in neither.
     const targetPos = alreadyThere ? undefined : await this.library.appendTrack(target.id, track);
+    // Already in the target but hidden there by an earlier move out of it: show it again.
+    if (alreadyThere) this.library.unhideTrack(target.id, track.id);
+    let removed: 'removed' | 'hidden';
     try {
-      await this.library.removeTrack(source, track, sourcePos);
+      removed = await this.library.removeTrack(source, track, sourcePos);
     } catch (err) {
       if (targetPos !== undefined) await this.library.removeTrack(target.id, track, targetPos).catch(() => {});
       await this.refresh(source, target.id);
       throw err;
     }
-    this.pushUndo({ kind: 'move', track, sourceId: source, sourcePos, targetId: target.id, targetPos });
+    const hidden = removed === 'hidden';
+    this.pushUndo({ kind: 'move', track, sourceId: source, sourcePos, hidden, targetId: target.id, targetPos });
     this.state.movedAway(track, source);
     await this.refresh(source, target.id);
-    this.toasts.show(`Moved to ${targetName}`, 'edit');
+    this.toasts.show(hidden
+      ? `Copied to ${targetName}; hidden in “${this.name(source)}”`
+      : `Moved to ${targetName}`, 'edit');
+  }
+
+  private async doDelete(): Promise<void> {
+    const track = this.state.current();
+    if (!track) return void this.toasts.show('Nothing is playing', 'edit');
+    const source = this.state.playingFrom;
+    if (!source) return void this.toasts.show("Can't delete: the playing track didn't come from a playlist", 'edit');
+    const sourcePos = await this.library.trackPosition(source, track.id);
+    if (sourcePos < 0) return void this.toasts.show(`This track is no longer in “${this.name(source)}”`, 'edit');
+    const hidden = (await this.library.removeTrack(source, track, sourcePos)) === 'hidden';
+    this.pushUndo({ kind: 'delete', track, sourceId: source, sourcePos, hidden });
+    this.state.movedAway(track, source);
+    await this.refresh(source);
+    this.toasts.show(`${hidden ? 'Hidden in' : 'Removed from'} “${this.name(source)}”`, 'edit');
   }
 
   private async doUndo(): Promise<void> {
     const a = this.undoStack.pop();
     this.saveUndo();
     if (!a) return void this.toasts.show('Nothing to undo', 'edit');
+    const what = a.kind === 'copy' && a.sourceId ? 'move' : a.kind; // a half-undone move is stored as a copy
     try {
       // Put it back first, then take it out of the target.
-      if (a.kind === 'move') {
-        await this.library.insertTrack(a.sourceId!, a.track, a.sourcePos!);
+      if (a.kind === 'move' || a.kind === 'delete') {
+        if (a.hidden) this.library.unhideTrack(a.sourceId!, a.track.id);
+        else await this.library.insertTrack(a.sourceId!, a.track, a.sourcePos!);
         a.kind = 'copy'; // the source is whole again; a retry only has the target left to clean up
       }
-      if (a.targetPos !== undefined) await this.library.removeTrack(a.targetId, a.track, a.targetPos);
+      if (a.targetId !== undefined && a.targetPos !== undefined) await this.library.removeTrack(a.targetId, a.track, a.targetPos);
     } catch (err) {
       this.pushUndo(a);
       await this.refresh(a.sourceId, a.targetId).catch(() => {});
       throw err;
     }
     await this.refresh(a.sourceId, a.targetId);
-    this.toasts.show(`Undid ${a.sourceId ? 'move' : 'copy'}`, 'edit');
+    this.toasts.show(`Undid ${what}`, 'edit');
   }
 }

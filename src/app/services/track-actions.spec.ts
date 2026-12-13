@@ -13,7 +13,7 @@ import { TrackActions, UNDO_DEPTH } from './track-actions';
 const track = (id: string): Track => ({ id, title: id, artists: '', album: '', durationSec: 1, color: '#000' });
 
 /** Playlists as plain arrays of track ids. */
-function setup(stored?: unknown) {
+function setup(stored?: unknown, readOnly: string[] = []) {
   localStorage.clear();
   if (stored) localStorage.setItem('setlist.undo', JSON.stringify(stored));
   const lists: { src: string[]; fav: string[]; [k: string]: string[] } = { src: ['a', 'b', 'c'], fav: [] };
@@ -24,9 +24,18 @@ function setup(stored?: unknown) {
     trackPosition: async (p: string, id: string) => lists[p].indexOf(id),
     appendTrack: async (p: string, t: Track) => lists[p].push(t.id) - 1,
     insertTrack: async (p: string, t: Track, i: number) => void lists[p].splice(i, 0, t.id),
-    removeTrack: async (p: string, t: Track, i: number) => void lists[p].splice(i, 1),
+    removeTrack: async (p: string, t: Track, i: number) => {
+      if (readOnly.includes(p)) {
+        hidden.add(`${p}/${t.id}`);
+        return 'hidden' as const;
+      }
+      lists[p].splice(i, 1);
+      return 'removed' as const;
+    },
+    unhideTrack: (p: string, id: string) => hidden.delete(`${p}/${id}`),
   };
-  const state = { current: () => playing, playingFrom: 'src', reload: async () => {} };
+  const hidden = new Set<string>();
+  const state = { current: () => playing, playingFrom: 'src', reload: async () => {}, movedAway: () => {} };
   TestBed.configureTestingModule({
     providers: [
       { provide: MusicLibrary, useValue: library },
@@ -36,8 +45,60 @@ function setup(stored?: unknown) {
   });
   const actions = TestBed.inject(TrackActions);
   const settle = () => new Promise(r => setTimeout(r));
-  return { actions, lists, settle, play: (id: string) => (playing = track(id)) };
+  return { actions, lists, hidden, settle, play: (id: string) => (playing = track(id)) };
 }
+
+describe('TrackActions delete', () => {
+  it('removes the playing track from its playlist, and undo puts it back in place', async () => {
+    const { actions, lists, settle } = setup();
+    actions.delete();
+    await settle();
+    expect(lists).toEqual({ src: ['a', 'c'], fav: [] });
+    actions.undo();
+    await settle();
+    expect(lists).toEqual({ src: ['a', 'b', 'c'], fav: [] });
+  });
+
+  it('hides it instead when the playlist cannot be edited, and undo shows it again', async () => {
+    const { actions, lists, hidden, settle } = setup(undefined, ['src']);
+    actions.delete();
+    await settle();
+    expect(lists.src).toEqual(['a', 'b', 'c']);
+    expect([...hidden]).toEqual(['src/b']);
+    actions.undo();
+    await settle();
+    expect(hidden.size).toBe(0);
+  });
+
+  it('can be undone after a reload', async () => {
+    const first = setup();
+    first.actions.delete();
+    await first.settle();
+    const saved = JSON.parse(localStorage.getItem('setlist.undo')!);
+    TestBed.resetTestingModule();
+    const second = setup(saved);
+    second.lists.src.splice(1, 1);
+    second.actions.undo();
+    await second.settle();
+    expect(second.lists.src).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('TrackActions on a playlist we cannot edit', () => {
+  it('hides the track in the source instead of removing it, and undo shows it again', async () => {
+    const { actions, lists, hidden, settle } = setup(undefined, ['src']);
+    actions.send(1, false);
+    await settle();
+    expect(lists).toEqual({ src: ['a', 'b', 'c'], fav: ['b'] });
+    expect([...hidden]).toEqual(['src/b']);
+    expect(JSON.parse(localStorage.getItem('setlist.undo')!)[0].hidden).toBe(true);
+
+    actions.undo();
+    await settle();
+    expect(lists).toEqual({ src: ['a', 'b', 'c'], fav: [] });
+    expect(hidden.size).toBe(0);
+  });
+});
 
 describe('TrackActions undo persistence', () => {
   it('saves a move and can undo it after a "reload"', async () => {

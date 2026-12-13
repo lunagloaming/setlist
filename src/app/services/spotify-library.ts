@@ -13,8 +13,16 @@ import { Playlist, PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
 import { MusicLibrary } from './music-library';
 import { Toasts } from './toasts';
+import { HiddenTracks } from './hidden-tracks';
 
 const FAVOURITES_KEY = 'setlist.favourites';
+
+/** A Spotify Web API request that came back with an error status. */
+export class SpotifyApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
 
 function loadFavourites(): string[] {
   try {
@@ -77,6 +85,9 @@ export class SpotifyLibrary extends MusicLibrary {
   private lastFeaturesRequest: Omit<FeaturesRequest, 'token'> | null = null;
   private featuresRefreshed = false;
   private featuresUnavailable = false;
+
+  /** Tracks "removed" from playlists we can't edit; see removeTrack(). */
+  private readonly hidden = new HiddenTracks();
 
   private readonly inFlight = signal(0);
   readonly busy = computed(() => this.inFlight() > 0);
@@ -191,7 +202,24 @@ export class SpotifyLibrary extends MusicLibrary {
     }
   }
 
+  /** The playlist as the user sees it: without tracks hidden by removeTrack(). */
   async getPlaylist(id: string): Promise<PlaylistDetail> {
+    const { p, tracks: all } = await this.loadPlaylist(id);
+    const tracks = this.hidden.filter(id, all);
+    const detail: PlaylistDetail = {
+      ...p, trackIds: tracks.map(t => t.id), tracks, durationSec: tracks.reduce((s, t) => s + t.durationSec, 0),
+    };
+    if (tracks.length === all.length) return detail;
+    const shown = new Set(tracks.map(t => t.id));
+    return { ...detail, allTracks: all, hiddenIds: [...new Set(all.map(t => t.id).filter(t => !shown.has(t)))] };
+  }
+
+  /** The playlist's tracks exactly as Spotify has them (positions match the API's). */
+  private async allTracks(id: string): Promise<Track[]> {
+    return (await this.loadPlaylist(id)).tracks;
+  }
+
+  private async loadPlaylist(id: string): Promise<{ p: Playlist; tracks: Track[] }> {
     const p = this.all().find(x => x.id === id);
     const snapshotId = this.snapshots.get(id);
     if (!p || snapshotId === undefined) throw new Error(`Unknown playlist ${id}`);
@@ -207,8 +235,7 @@ export class SpotifyLibrary extends MusicLibrary {
       // Don't cache failures.
       tracks.catch(() => { if (this.details.get(id) === entry) this.details.delete(id); });
     }
-    const tracks = await entry.tracks;
-    return { ...p, trackIds: tracks.map(t => t.id), tracks, durationSec: tracks.reduce((s, t) => s + t.durationSec, 0) };
+    return { p, tracks: await entry.tracks };
   }
 
   /**
@@ -245,11 +272,11 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   async trackPosition(playlistId: string, trackId: string): Promise<number> {
-    return (await this.getPlaylist(playlistId)).tracks.findIndex(t => t.id === trackId);
+    return (await this.allTracks(playlistId)).findIndex(t => t.id === trackId);
   }
 
   async appendTrack(playlistId: string, track: Track): Promise<number> {
-    const position = (await this.getPlaylist(playlistId)).tracks.length;
+    const position = (await this.allTracks(playlistId)).length;
     const added = { ...track, addedAt: new Date().toISOString() };
     const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
       method: 'POST',
@@ -260,7 +287,7 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   async insertTrack(playlistId: string, track: Track, position: number): Promise<void> {
-    const tracks = (await this.getPlaylist(playlistId)).tracks;
+    const tracks = await this.allTracks(playlistId);
     const at = Math.max(0, Math.min(position, tracks.length));
     const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
       method: 'POST',
@@ -273,18 +300,36 @@ export class SpotifyLibrary extends MusicLibrary {
     });
   }
 
-  async removeTrack(playlistId: string, track: Track, position: number): Promise<void> {
-    const tracks = (await this.getPlaylist(playlistId)).tracks;
+  async removeTrack(playlistId: string, track: Track, position: number): Promise<'removed' | 'hidden'> {
+    const tracks = await this.allTracks(playlistId);
     // The occurrence we expect; failing that, the last one (a track we appended sits at the end).
     const at = tracks[position]?.id === track.id ? position : tracks.map(t => t.id).lastIndexOf(track.id);
-    if (at < 0) return;
+    if (at < 0) return 'removed';
     const item = { uri: trackUri(track), positions: [at] };
     // `tracks` is the older field name and `items` the newer; Spotify ignores the one it doesn't know.
-    const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
-      method: 'DELETE',
-      body: { tracks: [item], items: [item], snapshot_id: this.snapshots.get(playlistId) },
-    });
+    let r: { snapshot_id: string };
+    try {
+      r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+        method: 'DELETE',
+        body: { tracks: [item], items: [item], snapshot_id: this.snapshots.get(playlistId) },
+      });
+    } catch (err) {
+      // Forbidden: not ours, and we aren't a collaborator (Spotify doesn't say which playlists we
+      // can edit, so trying is the only way to find out). Hide it on our side instead.
+      if (!(err instanceof SpotifyApiError) || err.status !== 403) throw err;
+      this.hidden.hide(playlistId, track.id);
+      return 'hidden';
+    }
     await this.applyChange(playlistId, r.snapshot_id, ts => ts.filter((_, i) => i !== at));
+    return 'removed';
+  }
+
+  override unhideTrack(playlistId: string, trackId: string): boolean {
+    return this.hidden.unhide(playlistId, trackId);
+  }
+
+  override resetHidden(playlistId: string): void {
+    this.hidden.reset(playlistId);
   }
 
   /**
@@ -531,7 +576,7 @@ export class SpotifyLibrary extends MusicLibrary {
     }
     if (!res.ok) {
       const detail = await res.json().then(j => j?.error?.message as string | undefined, () => undefined);
-      throw new Error(`Spotify API ${res.status}${detail ? `: ${detail}` : ''} for ${url}`);
+      throw new SpotifyApiError(res.status, `Spotify API ${res.status}${detail ? `: ${detail}` : ''} for ${url}`);
     }
     return res.json();
   }

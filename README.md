@@ -74,7 +74,8 @@ Shortcuts don't fire while you're typing in a text box such as the playlist sear
 | `Shift` + `←` / `→` | Rewind or fast-forward by 10 seconds |
 | `1`–`9` | **Move** the playing track to that favourite |
 | `Shift` + `1`–`9` | **Copy** the playing track to that favourite |
-| `Ctrl` + `Z` (`⌘ Z` on Mac) | Undo the last copy or move |
+| `Delete` | **Delete** the playing track from the playlist it is playing from |
+| `Ctrl` + `Z` (`⌘ Z` on Mac) | Undo the last copy, move or delete |
 
 ### Copying and moving tracks
 
@@ -83,17 +84,33 @@ While a track plays, press a number key to send it to that favourite playlist:
 - **Move** (`1`–`9`) adds the track to the end of the favourite, then removes it from the playlist it is playing
   from. The track is always added first, so a failed step can never lose it.
 - **Copy** (`Shift` + `1`–`9`) adds it to the favourite and leaves it where it is.
+- **Delete** (`Delete`) removes the track from the playlist it is playing from.
+- After a move or delete, playback goes on to the next track, or stops at the end of the playlist.
 - A short message confirms each action. If the favourite already has the track, nothing is added.
 - **Undo** (`Ctrl` + `Z`) reverses the last action. It puts a moved track back at its original position. You can
   undo up to the last 7 actions in a row, and the history survives a page reload.
-- You can only **move** a track that is playing from a playlist. Copying works from any source.
+- You can only **move** or **delete** a track that is playing from a playlist. Copying works from any source.
+
+### Playlists you can't edit
+
+Spotify doesn't say which playlists you may edit (someone else's playlist may be collaborative), so Setlist always
+tries. If Spotify refuses a move or delete, the track is **hidden** in that playlist instead: Setlist remembers it in
+the browser and leaves it out from then on, even after Spotify's copy of the playlist changes. A move still adds the
+track to the favourite. Undo shows a hidden track again.
+
+A playlist with hidden tracks has a **Some tracks are hidden** button above its track list:
+
+- **Show hidden tracks** shows them in place, dimmed.
+- **Reset hidden tracks** forgets what was hidden in that playlist, so it shows as Spotify has it.
+
+The playlist header names the owner in small text below the track count.
 
 Actions run one at a time, in the order you press the keys, so pressing several in a row is safe.
 
 ### What is remembered
 
 If you reload the page, Setlist restores the selected playlist, the track you were playing and its position, your
-favourites, your sort order and your last 7 copies and moves (for undo). Playlists and track details are cached in the browser, so they appear quickly.
+favourites, your sort order and your last 7 copies, moves and deletes (for undo) and the tracks hidden in playlists you can't edit. Playlists and track details are cached in the browser, so they appear quickly.
 
 ### Messages and problems
 

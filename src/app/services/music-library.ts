@@ -44,8 +44,18 @@ export abstract class MusicLibrary {
   abstract appendTrack(playlistId: string, track: Track): Promise<number>;
   /** Insert a track so it ends up at `position`. */
   abstract insertTrack(playlistId: string, track: Track, position: number): Promise<void>;
-  /** Remove a track, preferring the occurrence at `position`. Does nothing if it isn't there. */
-  abstract removeTrack(playlistId: string, track: Track, position: number): Promise<void>;
+  /**
+   * Remove a track, preferring the occurrence at `position`. Does nothing if it isn't there.
+   * If the playlist can't be edited (someone else's, and we aren't a collaborator), the track is
+   * hidden here instead, and stays hidden across sessions: resolves to 'hidden' in that case.
+   */
+  abstract removeTrack(playlistId: string, track: Track, position: number): Promise<'removed' | 'hidden'>;
+  /** Show a track removeTrack() hid again. Returns whether it was hidden. */
+  unhideTrack(_playlistId: string, _trackId: string): boolean {
+    return false;
+  }
+  /** Forget every track hidden in this playlist, so it shows as Spotify has it. */
+  resetHidden(_playlistId: string): void {}
   /** Replace the ordered favourites list with these playlist ids. */
   abstract setFavourites(ids: string[]): void;
 }
