@@ -40,7 +40,8 @@ import { Cover } from './cover';
     <div class="swatches">
       @for (p of library.targets(); track p.id; let i = $index) {
         @if (i < 6) {
-          <span class="sw" [class.on]="state.currentTargets()[i]" [style.background]="p.color">{{ i + 1 }}</span>
+          <span class="sw" [class.has]="state.currentTargets()[i]" [style.background]="p.color"
+            [attr.title]="state.currentTargets()[i] ? 'Already in ' + p.name : p.name">{{ i + 1 }}</span>
         }
       }
     </div>
@@ -66,9 +67,10 @@ import { Cover } from './cover';
     input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 0; height: 0; }
     input[type=range]:hover::-webkit-slider-thumb { width: 10px; height: 10px; border-radius: 50%; background: #fff; }
     .swatches { display: flex; gap: 14px; justify-content: flex-end; }
-    .sw { width: 26px; height: 26px; border-radius: 4px; font-size: 9px; color: #fff; opacity: .28;
+    .sw { width: 26px; height: 26px; border-radius: 4px; font-size: 9px; color: #fff;
       display: flex; align-items: flex-end; justify-content: flex-end; padding: 2px 3px; box-sizing: border-box; }
-    .sw.on { opacity: 1; outline: 2px solid var(--accent); }
+    /* Bright where the playing track could still go; dimmed where it already is. */
+    .sw.has { opacity: .28; }
   `,
 })
 export class PlayerBar {
