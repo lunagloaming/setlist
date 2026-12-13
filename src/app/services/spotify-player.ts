@@ -34,6 +34,9 @@ const SDK_URL = 'https://sdk.scdn.co/spotify-player.js';
 const READY_TIMEOUT_MS = 15_000;
 /** After asking for a track to play, how long to wait for the player to report it actually playing. */
 const START_TIMEOUT_MS = 4_000;
+/** When Spotify rate-limits a request, wait and retry if it asks for at most this long. */
+const MAX_RATE_LIMIT_WAIT_SEC = 10;
+const MAX_RATE_LIMIT_RETRIES = 3;
 
 /** What the player reports about the track it has loaded. */
 export interface EngineState {
@@ -53,6 +56,10 @@ export class SpotifyPlayer {
   private player: SdkPlayer | null = null;
   private deviceId: string | null = null;
   private transferred = false;
+  /** Bumped by every play(); a play that is overtaken while waiting its turn is dropped. */
+  private playSeq = 0;
+  /** Settles when the play request in flight (if any) has finished. */
+  private playChain: Promise<void> = Promise.resolve();
   private readonly ready: Promise<string>;
   /** The track the device has loaded (whatever its state), or null. */
   private loadedId: string | null = null;
@@ -79,11 +86,21 @@ export class SpotifyPlayer {
     return this.loadedId === trackId;
   }
 
-  /** Start a track. Call from a user gesture where possible (browsers gate audio on one). */
+  /**
+   * Start a track. Call from a user gesture where possible (browsers gate audio on one).
+   * One request at a time: plays asked for while one is in flight wait, and only the latest is sent
+   * (holding the down arrow would otherwise send a request per key repeat and use up the rate limit).
+   */
   async play(trackId: string, positionMs: number): Promise<void> {
     void this.player?.activateElement().catch(() => {}); // synchronous part of the click
     if (trackId.startsWith('local:')) throw this.fail(new Error("Local files can't be played here"));
+    const seq = ++this.playSeq;
+    const previous = this.playChain;
+    let finished!: () => void;
+    this.playChain = new Promise(resolve => (finished = resolve));
     try {
+      await previous;
+      if (seq !== this.playSeq) return; // a later play() replaced this one
       const deviceId = await this.ready;
       if (!this.transferred) {
         await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
@@ -99,6 +116,8 @@ export class SpotifyPlayer {
       this.watchStart(trackId);
     } catch (err) {
       throw this.fail(err);
+    } finally {
+      finished();
     }
   }
 
@@ -213,12 +232,25 @@ export class SpotifyPlayer {
         await SpotifyAuth.refresh();
         continue;
       }
+      // Rate limited (the limit is shared with the background library downloads): wait it out if short.
+      if (res.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+        const wait = Number(res.headers.get('Retry-After')) || 1;
+        if (wait <= MAX_RATE_LIMIT_WAIT_SEC) {
+          await new Promise(resolve => setTimeout(resolve, wait * 1000));
+          continue;
+        }
+      }
       return res;
     }
   }
 }
 
 async function describe(res: Response): Promise<string> {
+  if (res.status === 429) {
+    const wait = Number(res.headers.get('Retry-After'));
+    return 'Spotify is limiting how often Setlist can call it; try again '
+      + (wait ? `in ${wait < 120 ? `${wait} seconds` : `${Math.ceil(wait / 60)} minutes`}` : 'shortly');
+  }
   try {
     const j = await res.json();
     if (j?.error?.reason === 'PREMIUM_REQUIRED') return 'Spotify Premium is required for playback';
