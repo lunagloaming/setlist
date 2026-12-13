@@ -2,7 +2,7 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Component, inject } from '@angular/core';
+import { Component, inject, signal } from '@angular/core';
 import { PlaybackState } from './services/playback-state';
 import { TrackActions } from './services/track-actions';
 import { ToastHost } from './components/toast-host';
@@ -13,21 +13,78 @@ import { Sidebar } from './components/sidebar';
 /** Shift + left/right moves by this many seconds. */
 const FINE_SEEK_SEC = 10;
 
+/** Library (sidebar) width: default, limits, keyboard step, and where it is remembered. */
+const SIDEBAR_DEFAULT = 300;
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX_FRACTION = 0.6;
+const SIDEBAR_KEY_STEP = 20;
+const SIDEBAR_KEY = 'setlist.sidebarWidth';
+
+function clampSidebar(px: number): number {
+  return Math.round(Math.max(SIDEBAR_MIN, Math.min(px, window.innerWidth * SIDEBAR_MAX_FRACTION)));
+}
+
 @Component({
   selector: 'app-root',
   imports: [Sidebar, PlaylistView, PlayerBar, ToastHost],
   template: `
     <app-sidebar />
+    <div class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize library"
+         tabindex="0" title="Drag to resize; double-click to reset"
+         [attr.aria-valuenow]="sidebarWidth()" [attr.aria-valuemin]="minWidth"
+         (pointerdown)="startResize($event)" (keydown)="resizeKey($event)" (dblclick)="setWidth(defaultWidth)"></div>
     <app-playlist-view />
     <app-player-bar class="player" />
     <app-toast-host />
   `,
   styleUrl: './app.scss',
-  host: { '(document:keydown)': 'onKey($event)' },
+  host: {
+    '(document:keydown)': 'onKey($event)',
+    '(window:resize)': 'setWidth(sidebarWidth())',
+    '[style.--sidebar-width.px]': 'sidebarWidth()',
+  },
 })
 export class App {
   private readonly state = inject(PlaybackState);
   private readonly actions = inject(TrackActions);
+
+  protected readonly minWidth = SIDEBAR_MIN;
+  protected readonly defaultWidth = SIDEBAR_DEFAULT;
+  protected readonly sidebarWidth = signal(
+    clampSidebar(Number(localStorage.getItem(SIDEBAR_KEY)) || SIDEBAR_DEFAULT));
+
+  protected setWidth(px: number, save = true): void {
+    this.sidebarWidth.set(clampSidebar(px));
+    if (save) localStorage.setItem(SIDEBAR_KEY, String(this.sidebarWidth()));
+  }
+
+  /** Drag the splitter: the sidebar's right edge follows the pointer; saved when released. */
+  protected startResize(e: PointerEvent): void {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
+    const offset = e.clientX - this.sidebarWidth();
+    const move = (ev: PointerEvent) => this.setWidth(ev.clientX - offset, false);
+    const end = () => {
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', end);
+      handle.removeEventListener('pointercancel', end);
+      document.body.classList.remove('resizing');
+      this.setWidth(this.sidebarWidth());
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+    document.body.classList.add('resizing');
+  }
+
+  /** Left/right arrows resize the library while the splitter has focus (and don't seek). */
+  protected resizeKey(e: KeyboardEvent): void {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    this.setWidth(this.sidebarWidth() + (e.key === 'ArrowRight' ? 1 : -1) * SIDEBAR_KEY_STEP);
+  }
 
   /**
    * Left/right arrows rewind/advance by 20% of the current track (10 seconds with shift); up/down arrows

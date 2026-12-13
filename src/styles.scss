@@ -32,3 +32,6 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 .offline button { margin-top: 12px; background: var(--accent); color: #fff; border: 0; border-radius: 999px;
   padding: 10px 22px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .offline button:hover { filter: brightness(1.1); }
+
+/* While the library splitter is dragged: keep the resize cursor and stop text selection. */
+body.resizing { cursor: col-resize; user-select: none; }

@@ -4,11 +4,29 @@
  */
 :host {
   display: grid;
-  grid-template-columns: 300px 1fr;
+  grid-template-columns: var(--sidebar-width, 300px) 8px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
-  gap: 8px;
+  gap: 8px 0;
   height: 100vh;
   padding: 8px 8px 0;
   box-sizing: border-box;
 }
 .player { grid-column: 1 / -1; }
+
+.splitter {
+  cursor: col-resize;
+  touch-action: none;
+  position: relative;
+  outline: none;
+  // A thin line in the middle of the 8px gap, brighter on hover, focus and drag.
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0 3px;
+    border-radius: 1px;
+    background: transparent;
+    transition: background 120ms;
+  }
+  &:hover::after, &:focus-visible::after { background: var(--line-2); }
+  &:active::after { background: var(--accent); }
+}
