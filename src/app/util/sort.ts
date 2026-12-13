@@ -4,8 +4,8 @@
  */
 import { Track } from '../models/track';
 
-export type SortKey = 'title' | 'album' | 'bpm' | 'key' | 'mood' | 'duration';
-export const SORT_KEYS: readonly SortKey[] = ['title', 'album', 'bpm', 'key', 'mood', 'duration'];
+export type SortKey = 'title' | 'album' | 'bpm' | 'key' | 'mood' | 'duration' | 'added';
+export const SORT_KEYS: readonly SortKey[] = ['title', 'album', 'bpm', 'key', 'mood', 'duration', 'added'];
 export interface SortState {
   key: SortKey;
   dir: 'asc' | 'desc';
@@ -44,6 +44,7 @@ function sortValue(key: SortKey, t: Track, v: SortValues): number | string | und
     case 'key': return camelotRank(v.key);
     case 'mood': return emotionifyDistance(v.valence, v.energy);
     case 'duration': return t.durationSec;
+    case 'added': return t.addedAt; // ISO timestamps sort as text
   }
 }
 

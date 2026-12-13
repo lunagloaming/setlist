@@ -16,6 +16,14 @@ export function formatTotal(sec: number): string {
   return h > 0 ? `${h} hr ${m} min` : `${m} min`;
 }
 
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+
+/** ISO timestamp -> the user's local date, e.g. "13 Dec 2026"; '' when unknown. */
+export function formatDate(iso: string | undefined): string {
+  const d = iso ? new Date(iso) : null;
+  return d && !isNaN(d.getTime()) ? dateFormat.format(d) : '';
+}
+
 export function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }

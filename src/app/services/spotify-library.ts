@@ -29,6 +29,22 @@ const MAX_RATE_LIMIT_WAIT_SEC = 60;
 /** Give up on a request after this many 429s in a row. */
 const MAX_RATE_LIMIT_RETRIES = 6;
 
+/**
+ * When Spotify refused audio features, remembered so the next visit starts without those columns;
+ * asked again after this long (ms), in case access has been granted since.
+ */
+const FEATURES_REFUSED_KEY = 'setlist.featuresRefused';
+const FEATURES_RECHECK_MS = 7 * 24 * 60 * 60_000;
+
+function featuresRefusedRecently(): boolean {
+  try {
+    const at = Number(localStorage.getItem(FEATURES_REFUSED_KEY));
+    return at > 0 && Date.now() - at < FEATURES_RECHECK_MS;
+  } catch {
+    return false;
+  }
+}
+
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** A Spotify Web API request that came back with an error status. */
@@ -98,7 +114,7 @@ export class SpotifyLibrary extends MusicLibrary {
   private featuresSeq = 0;
   private lastFeaturesRequest: Omit<FeaturesRequest, 'token'> | null = null;
   private featuresRefreshed = false;
-  private featuresUnavailable = false;
+  readonly featuresAvailable = signal(!featuresRefusedRecently());
 
   /** Tracks "removed" from playlists we can't edit; see removeTrack(). */
   private readonly hidden = new HiddenTracks();
@@ -122,7 +138,7 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   private async requestFeatures(visible: string[], all: string[]): Promise<void> {
-    if (this.featuresUnavailable) return;
+    if (!this.featuresAvailable()) return;
     const seq = ++this.featuresSeq;
     const playable = (ids: string[]) => [...new Set(ids)].filter(id => !id.startsWith('local:'));
     const everything = playable(all);
@@ -173,8 +189,7 @@ export class SpotifyLibrary extends MusicLibrary {
           }
           break;
         case 'unavailable':
-          this.featuresUnavailable = true;
-          this.toasts.show("Spotify isn't providing BPM/key data to this app", 'features');
+          this.featuresRefused();
           worker.terminate();
           this.featuresWorker = null;
           break;
@@ -189,6 +204,16 @@ export class SpotifyLibrary extends MusicLibrary {
       this.featuresWorker = null;
     };
     return worker;
+  }
+
+  /** Spotify refused audio features (403): this app isn't allowed them. Remember, and say so once. */
+  private featuresRefused(): void {
+    if (!this.featuresAvailable()) return;
+    this.featuresAvailable.set(false);
+    try {
+      localStorage.setItem(FEATURES_REFUSED_KEY, String(Date.now()));
+    } catch { /* only for this session */ }
+    this.toasts.show("Spotify doesn't give this app BPM, key or mood data, so those columns and Emotionify are off", 'features', 10_000);
   }
 
   private applyFeatures(records: { id: string; f?: TrackFeatures }[]): void {
@@ -295,7 +320,7 @@ export class SpotifyLibrary extends MusicLibrary {
       todo = missing();
     }
     const unavailable = () => new Error("Spotify isn't providing energy/valence data to this app");
-    if (todo.length && this.featuresUnavailable) throw unavailable();
+    if (todo.length && !this.featuresAvailable()) throw unavailable();
     for (let i = 0; i < todo.length; i += FEATURES_BATCH) {
       const batch = todo.slice(i, i + FEATURES_BATCH);
       let body: { audio_features: (ApiAudioFeatures | null)[] };
@@ -303,7 +328,7 @@ export class SpotifyLibrary extends MusicLibrary {
         body = await this.paced(`${AUDIO_FEATURES_URL}?ids=${batch.join(',')}`);
       } catch (err) {
         if (err instanceof SpotifyApiError && err.status === 403) {
-          this.featuresUnavailable = true;
+          this.featuresRefused();
           throw unavailable();
         }
         throw err;

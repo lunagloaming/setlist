@@ -2,7 +2,7 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { inject, Injectable, signal } from '@angular/core';
+import { computed, inject, Injectable, signal } from '@angular/core';
 import { Track } from '../models/track';
 import { EmotionifyDir, emotionifyOrder, insertionIndex, reorderMoves } from '../util/emotionify';
 import { SortValues } from '../util/sort';
@@ -37,8 +37,12 @@ export class Emotionify {
   private readonly state = inject(PlaybackState);
   private readonly toasts = inject(Toasts);
 
-  /** Playlist id to order; absent means off. */
-  readonly modes = signal<ReadonlyMap<string, EmotionifyDir>>(load());
+  /** Playlist id to order, as chosen; absent means off. */
+  private readonly chosen = signal<ReadonlyMap<string, EmotionifyDir>>(load());
+  /** Emotionify needs energy/valence; without them it is off everywhere (the choices are kept). */
+  readonly available = this.library.featuresAvailable;
+  /** Playlist id to order, for playlists Emotionify is in effect on. */
+  readonly modes = computed<ReadonlyMap<string, EmotionifyDir>>(() => (this.available() ? this.chosen() : new Map()));
   /** The playlist being re-sorted, if any (one at a time). */
   readonly sorting = signal<string | null>(null);
 
@@ -53,6 +57,7 @@ export class Emotionify {
 
   /** Re-sort the playlist into this order on Spotify, then keep it so. If that fails, nothing changes here. */
   async enable(id: string, dir: EmotionifyDir): Promise<void> {
+    if (!this.available()) return void this.toasts.show("Emotionify needs mood data Spotify doesn't give this app", TOAST_KEY);
     if (this.sorting()) return void this.toasts.show('Wait for the current re-sort to finish', TOAST_KEY);
     const name = `“${this.name(id)}”`;
     const what = dir === 'asc' ? 'Emotionify' : 'Reverse Emotionify';
@@ -105,9 +110,9 @@ export class Emotionify {
   }
 
   private set(id: string, dir: EmotionifyDir | undefined): void {
-    const next = new Map(this.modes());
+    const next = new Map(this.chosen());
     if (dir) next.set(id, dir); else next.delete(id);
-    this.modes.set(next);
+    this.chosen.set(next);
     try {
       localStorage.setItem(EMOTIONIFY_KEY, JSON.stringify(Object.fromEntries(next)));
     } catch { /* storage full or disabled: only for this session */ }

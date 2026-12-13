@@ -26,6 +26,7 @@ export class DummyLibrary extends MusicLibrary {
     return this.all.filter(p => !fav.has(p.id));
   });
 
+  readonly featuresAvailable = signal(true);
   readonly features = signal<ReadonlyMap<string, TrackFeatures>>(new Map());
   wantFeatures(): void {}
   async ensureFeatures(ids: string[]): Promise<ReadonlyMap<string, TrackFeatures>> {

@@ -31,6 +31,11 @@ export abstract class MusicLibrary {
   abstract readonly durations: Signal<ReadonlyMap<string, number>>;
   /** Tell the library which playlists are on screen, so their data is loaded first. */
   abstract setVisible(ids: string[]): void;
+  /**
+   * False once the source has refused audio features (Spotify does for apps without extended
+   * access): the table then shows Date Added instead, and Emotionify is off.
+   */
+  abstract readonly featuresAvailable: Signal<boolean>;
   /** BPM, key, energy and valence by track id, as they are loaded. */
   abstract readonly features: Signal<ReadonlyMap<string, TrackFeatures>>;
   /**

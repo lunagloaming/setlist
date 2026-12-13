@@ -26,7 +26,7 @@ export class CoverMenuState {
 
 /** Approximate menu size, to keep it on screen near the window's edges. */
 const MENU_W = 230;
-const MENU_H = 130;
+const MENU_H = 190;
 
 /** The playlist cover's right-click menu: its Emotionify setting. */
 @Component({
@@ -34,6 +34,9 @@ const MENU_H = 130;
   template: `
     @if (menu.open(); as m) {
       <div class="menu" role="menu" [style.left.px]="pos().x" [style.top.px]="pos().y" (contextmenu)="$event.preventDefault()">
+        @if (!emotionify.available()) {
+          <p class="note">Emotionify needs mood data (energy and valence), which Spotify doesn't give this app.</p>
+        }
         <button role="menuitemradio" [attr.aria-checked]="!mode()" [disabled]="busy()" (click)="choose(undefined)"
           title="Stop keeping this playlist in order. Its tracks stay where they are now.">
           <span class="check">{{ !mode() ? '✓' : '' }}</span>Original order
@@ -57,6 +60,7 @@ const MENU_H = 130;
     button:hover:not(:disabled), button:focus-visible { background: var(--selected); outline: none; }
     button:disabled { color: var(--muted); cursor: default; }
     .check { width: 20px; color: var(--accent); }
+    .note { margin: 0; padding: 8px 10px; max-width: 210px; font-size: 12px; color: var(--muted); }
   `,
   host: {
     '(document:click)': 'closeOnOutside($event)',
@@ -69,14 +73,14 @@ const MENU_H = 130;
 })
 export class CoverMenu {
   protected readonly menu = inject(CoverMenuState);
-  private readonly emotionify = inject(Emotionify);
+  protected readonly emotionify = inject(Emotionify);
   private readonly library = inject(MusicLibrary);
 
   protected readonly mode = computed(() => {
     const id = this.menu.open()?.playlistId;
     return id ? this.emotionify.modes().get(id) : undefined;
   });
-  protected readonly busy = computed(() => this.emotionify.sorting() !== null);
+  protected readonly busy = computed(() => this.emotionify.sorting() !== null || !this.emotionify.available());
   protected readonly pos = computed(() => {
     const m = this.menu.open();
     if (!m) return { x: 0, y: 0 };

@@ -2,12 +2,13 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, untracked, viewChild } from '@angular/core';
+import { Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { Track } from '../models/track';
 import { MusicLibrary } from '../services/music-library';
 import { PlaybackState } from '../services/playback-state';
-import { formatClock } from '../util/format';
+import { formatClock, formatDate } from '../util/format';
 import { SortKey, sortTracks } from '../util/sort';
+import { OPTIONAL_COLUMNS, OptionalColumn, TableColumns } from '../services/table-columns';
 import { Cover } from './cover';
 import { InView } from './in-view';
 
@@ -18,17 +19,52 @@ const PLAYING_ROW = 3;
 
 @Component({
   selector: 'app-track-table',
+  host: {
+    '[style.--cols]': 'columns.gridTemplate()',
+    '(document:click)': 'closeOnOutside($event)',
+    '(document:keydown.escape)': 'menuOpen.set(false)',
+  },
   imports: [Cover, InView],
   template: `
     <div class="row head">
       <span class="num">#</span>
       <button class="h" (click)="state.cycleSort('title')" [attr.aria-sort]="aria('title')">Title{{ arrow('title') }}</button>
-      <button class="h" (click)="state.cycleSort('album')" [attr.aria-sort]="aria('album')">Album{{ arrow('album') }}</button>
-      <button class="h bpm" (click)="state.cycleSort('bpm')" [attr.aria-sort]="aria('bpm')">BPM{{ arrow('bpm') }}</button>
-      <button class="h" (click)="state.cycleSort('key')" [attr.aria-sort]="aria('key')">Key{{ arrow('key') }}</button>
-      <button class="h" title="Emotionify order (distance from origin on valence and energy)"
-        (click)="state.cycleSort('mood')" [attr.aria-sort]="aria('mood')">Energy / valence{{ arrow('mood') }}</button>
+      @if (cols().album) {
+        <button class="h" (click)="state.cycleSort('album')" [attr.aria-sort]="aria('album')">Album{{ arrow('album') }}</button>
+      }
+      @if (cols().added) {
+        <button class="h" (click)="state.cycleSort('added')" [attr.aria-sort]="aria('added')">Date Added{{ arrow('added') }}</button>
+      }
+      @if (cols().bpm) {
+        <button class="h bpm" (click)="state.cycleSort('bpm')" [attr.aria-sort]="aria('bpm')">BPM{{ arrow('bpm') }}</button>
+      }
+      @if (cols().key) {
+        <button class="h" (click)="state.cycleSort('key')" [attr.aria-sort]="aria('key')">Key{{ arrow('key') }}</button>
+      }
+      @if (cols().mood) {
+        <button class="h" title="Emotionify order (distance from origin on valence and energy)"
+          (click)="state.cycleSort('mood')" [attr.aria-sort]="aria('mood')">Energy / valence{{ arrow('mood') }}</button>
+      }
       <button class="h dur" (click)="state.cycleSort('duration')" [attr.aria-sort]="aria('duration')">Duration{{ arrow('duration') }}</button>
+      <span class="col-menu">
+        <button class="cols" aria-label="Choose columns" title="Choose columns" aria-haspopup="menu"
+          [attr.aria-expanded]="menuOpen()" (click)="menuOpen.set(!menuOpen())">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor"
+            d="M1 2h4v12H1zM6 2h4v12H6zM11 2h4v12h-4z" opacity=".9"/></svg>
+        </button>
+        @if (menuOpen()) {
+          <div class="menu" role="menu">
+            <div class="fixed">#, Title and Duration are always shown</div>
+            @for (c of optional; track c.id) {
+              <button role="menuitemcheckbox" [attr.aria-checked]="columns.ticked()[c.id]"
+                [disabled]="!columns.available()[c.id]" (click)="columns.toggle(c.id)"
+                [attr.title]="columns.available()[c.id] ? null : 'Spotify doesn’t give this app this data'">
+                <span class="check">{{ columns.ticked()[c.id] && columns.available()[c.id] ? '✓' : '' }}</span>{{ c.label }}
+              </button>
+            }
+          </div>
+        }
+      </span>
     </div>
     <div class="body" #body>
       @for (t of sorted(); track $index; let i = $index) {
@@ -48,14 +84,18 @@ const PLAYING_ROW = 3;
             <app-cover [color]="t.color" [src]="t.imageUrl" [size]="36" />
             <span class="tt"><span class="t1">{{ t.title }}</span><span class="t2">{{ t.artists }}</span></span>
           </span>
-          <span class="album">{{ t.album }}</span>
-          <span class="bpm">{{ bpm }}</span>
-          <span>@if (key) { <span class="key" [style.background]="keyColor(key)">{{ key }}</span> }</span>
-          <span class="bars">
-            @if (energy !== undefined) { <i class="e" [style.width.%]="energy * 100"></i> }
-            @if (valence !== undefined) { <i class="v" [style.width.%]="valence * 100"></i> }
-          </span>
+          @if (cols().album) { <span class="album">{{ t.album }}</span> }
+          @if (cols().added) { <span class="added">{{ date(t.addedAt) }}</span> }
+          @if (cols().bpm) { <span class="bpm">{{ bpm }}</span> }
+          @if (cols().key) { <span>@if (key) { <span class="key" [style.background]="keyColor(key)">{{ key }}</span> }</span> }
+          @if (cols().mood) {
+            <span class="bars">
+              @if (energy !== undefined) { <i class="e" [style.width.%]="energy * 100"></i> }
+              @if (valence !== undefined) { <i class="v" [style.width.%]="valence * 100"></i> }
+            </span>
+          }
           <span class="dur">{{ clock(t.durationSec) }}</span>
+          <span></span>
         </div>
       }
     </div>
@@ -63,7 +103,20 @@ const PLAYING_ROW = 3;
   styles: `
     :host { display: flex; flex-direction: column; min-height: 0; flex: 1; }
     .row { display: grid; align-items: center; gap: 12px; padding: 0 16px; border-radius: 6px;
-      grid-template-columns: 32px minmax(180px, 3fr) minmax(120px, 2.5fr) 48px 56px 100px 72px; }
+      grid-template-columns: var(--cols); }
+    .col-menu { position: relative; display: flex; justify-content: flex-end; }
+    .cols { background: none; border: 0; padding: 4px; margin: 0; color: var(--muted); cursor: pointer; display: flex;
+      border-radius: 4px; }
+    .cols:hover, .cols[aria-expanded="true"] { color: var(--text); background: var(--hover); }
+    .menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; min-width: 200px; padding: 4px;
+      background: #282830; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+    .menu button { display: flex; width: 100%; align-items: center; background: none; border: 0; border-radius: 4px;
+      padding: 9px 10px; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+    .menu button:hover:not(:disabled), .menu button:focus-visible { background: var(--selected); outline: none; }
+    .menu button:disabled { color: var(--muted); cursor: default; }
+    .menu .fixed { padding: 8px 10px 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .check { width: 20px; color: var(--accent); }
+    .added { font-size: 13px; color: var(--text-2); white-space: nowrap; }
     .h { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; text-align: left;
       cursor: pointer; white-space: nowrap; }
     .h:hover { color: var(--text); }
@@ -99,6 +152,17 @@ export class TrackTable {
   protected readonly library = inject(MusicLibrary);
   readonly tracks = input.required<Track[]>();
   protected readonly clock = formatClock;
+  protected readonly date = formatDate;
+  protected readonly columns = inject(TableColumns);
+  protected readonly cols = this.columns.shown;
+  protected readonly optional = OPTIONAL_COLUMNS;
+  protected readonly menuOpen = signal(false);
+  /** The sort in effect: one on a column that isn't shown counts as none. */
+  private readonly sort = computed(() => {
+    const s = this.state.sort();
+    const col = s?.key as string | undefined;
+    return s && (col === 'title' || col === 'duration' || this.cols()[col as OptionalColumn]) ? s : null;
+  });
 
   /** Indexes of the rows currently on screen (rows are reused as the track list changes). */
   private readonly onScreen = new Set<number>();
@@ -109,7 +173,7 @@ export class TrackTable {
   /** The tracks in displayed order: the playlist's own order, or sorted by a column. */
   protected readonly sorted = computed(() => {
     const feats = this.library.features();
-    return sortTracks(this.tracks(), this.state.sort(), t => {
+    return sortTracks(this.tracks(), this.sort(), t => {
       const f = feats.get(t.id);
       return { bpm: f?.bpm ?? t.bpm, key: f?.key ?? t.key, energy: f?.energy ?? t.energy, valence: f?.valence ?? t.valence };
     });
@@ -119,7 +183,7 @@ export class TrackTable {
     // A new track list or sort needs its features asked for even before any row reports visibility.
     effect(() => {
       this.tracks();
-      this.state.sort();
+      this.sort();
       this.scheduleReport();
     });
     // The player follows what is displayed (see PlaybackState.setDisplayed).
@@ -141,12 +205,12 @@ export class TrackTable {
   }
 
   protected arrow(key: SortKey): string {
-    const s = this.state.sort();
+    const s = this.sort();
     return s?.key === key ? (s.dir === 'asc' ? ' ▲' : ' ▼') : '';
   }
 
   protected aria(key: SortKey): 'ascending' | 'descending' | 'none' {
-    const s = this.state.sort();
+    const s = this.sort();
     return s?.key !== key ? 'none' : s.dir === 'asc' ? 'ascending' : 'descending';
   }
 
@@ -164,6 +228,10 @@ export class TrackTable {
       const visible = [...this.onScreen].filter(i => i < shown.length).sort((a, b) => a - b).map(i => shown[i].id);
       this.library.wantFeatures(visible, shown.map(t => t.id));
     }, 120);
+  }
+
+  protected closeOnOutside(e: MouseEvent): void {
+    if (this.menuOpen() && !(e.target as Element | null)?.closest('.col-menu')) this.menuOpen.set(false);
   }
 
   /** Camelot wheel: hue by number, lighter for major (B). */
