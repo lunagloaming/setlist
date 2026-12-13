@@ -7,6 +7,7 @@ import {
   ApiAudioFeatures, AUDIO_FEATURES_URL, FeatureRecord, FeaturesReply, FeaturesRequest, FEATURES_BATCH, toFeatures,
 } from '../services/spotify-playlists';
 import { TrackStore } from '../services/track-store';
+import { retryDelaySec } from '../util/retry';
 
 /**
  * Background loading of audio features (BPM, key, energy, valence). Each request from the main
@@ -49,8 +50,8 @@ async function fetchBatch(ids: string[]): Promise<FeatureRecord[]> {
       throw new Stop();
     }
     if (res.status === 429 && attempt < 5) {
-      const wait = Number(res.headers.get('Retry-After'));
-      await sleep((Number.isFinite(wait) && wait > 0 ? wait : 2) * 1000);
+      // Retry-After if readable, else 2, 4, 8, 16, 32 seconds.
+      await sleep(retryDelaySec(res, attempt) * 1000);
       continue;
     }
     if (!res.ok) throw new Error(`Spotify API ${res.status} for audio-features`);

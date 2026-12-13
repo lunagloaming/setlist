@@ -6,6 +6,7 @@
 import { ApiPlaylistItem, latestAdded, Page, playlistItemsUrl, toTracks, TracksReply, TracksWorkerMessage } from '../services/spotify-playlists';
 import { TrackStore } from '../services/track-store';
 import { Track } from '../models/track';
+import { retryDelaySec } from '../util/retry';
 
 /**
  * Background loading of every playlist's tracks (and so its runtime).
@@ -41,8 +42,8 @@ async function getPage(url: string, token: string, signal: AbortSignal): Promise
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal });
     if (res.status === 401) throw new Unauthorized();
     if (res.status === 429 && attempt < 5) {
-      const wait = Number(res.headers.get('Retry-After'));
-      await sleep((Number.isFinite(wait) && wait > 0 ? wait : 2) * 1000, signal);
+      // Retry-After if readable, else 2, 4, 8, 16, 32 seconds.
+      await sleep(retryDelaySec(res, attempt) * 1000, signal);
       if (signal.aborted) return null;
       continue;
     }

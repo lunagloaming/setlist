@@ -6,6 +6,7 @@ import { inject, Injectable } from '@angular/core';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { API } from './spotify-playlists';
 import { Toasts } from './toasts';
+import { retryDelaySec } from '../util/retry';
 
 /** The parts of the Spotify Web Playback SDK we use. */
 interface SdkTrack { id: string | null; uri: string; linked_from?: { id: string | null } }
@@ -222,7 +223,7 @@ export class SpotifyPlayer {
   }
 
   private async api(method: string, path: string, body?: unknown): Promise<Response> {
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0, limited = 0; ; attempt++) {
       const res = await fetch(API + path, {
         method,
         headers: { Authorization: `Bearer ${await this.token()}`, 'Content-Type': 'application/json' },
@@ -233,8 +234,9 @@ export class SpotifyPlayer {
         continue;
       }
       // Rate limited (the limit is shared with the background library downloads): wait it out if short.
-      if (res.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
-        const wait = Number(res.headers.get('Retry-After')) || 1;
+      // Without a readable Retry-After, back off 1, 2, 4 seconds.
+      if (res.status === 429 && limited < MAX_RATE_LIMIT_RETRIES) {
+        const wait = retryDelaySec(res, limited++, 1);
         if (wait <= MAX_RATE_LIMIT_WAIT_SEC) {
           await new Promise(resolve => setTimeout(resolve, wait * 1000));
           continue;
