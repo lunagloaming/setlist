@@ -126,6 +126,7 @@ export class TrackActions {
       throw err;
     }
     this.pushUndo({ kind: 'move', track, sourceId: source, sourcePos, targetId: target.id, targetPos });
+    this.state.movedAway(track, source);
     await this.refresh(source, target.id);
     this.toasts.show(`Moved to ${targetName}`, 'edit');
   }

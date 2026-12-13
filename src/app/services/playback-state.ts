@@ -348,6 +348,26 @@ export class PlaybackState {
     return true;
   }
 
+  /**
+   * The playing track was just moved out of the playlist it is playing from: go on to the track
+   * that followed it, or stop if it was the last one. Does nothing if something else is playing.
+   */
+  movedAway(track: Track, sourceId: string): void {
+    if (this.current()?.id !== track.id || this.queueSource !== sourceId) return;
+    const i = this.queue[this.queuePos]?.id === track.id ? this.queuePos : this.queue.findIndex(t => t.id === track.id);
+    if (i >= 0) {
+      this.queue = this.queue.filter((_, j) => j !== i);
+      this.queuePos = i;
+    }
+    const n = this.queue[this.queuePos];
+    if (n) {
+      this.play(n, this.queue);
+    } else {
+      this.setPlaying(false);
+      void this.engine.pause();
+    }
+  }
+
   /** Move to the previous/next track in the queue; false if there isn't one. */
   private step(delta: number): boolean {
     const cur = this.current();
