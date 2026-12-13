@@ -10,9 +10,10 @@ import { SPOTIFY_REDIRECT_URI } from './app/auth/spotify-config';
 import { showOfflinePage } from './app/offline-page';
 
 async function start(): Promise<void> {
-  // The registered redirect URI is on 127.0.0.1; tokens in localStorage are per-origin, so stay there.
-  if (location.origin + '/' !== SPOTIFY_REDIRECT_URI && location.hostname === 'localhost') {
-    location.replace(SPOTIFY_REDIRECT_URI + location.search);
+  // Spotify accepts loopback redirect URIs only as 127.0.0.1, not localhost; tokens in localStorage
+  // are per-origin, so move there before logging in.
+  if (location.hostname === 'localhost') {
+    location.replace(SPOTIFY_REDIRECT_URI.replace('//localhost', '//127.0.0.1') + location.search);
     return;
   }
   try {
