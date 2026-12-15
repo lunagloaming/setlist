@@ -10,16 +10,13 @@ import { matchesFilter } from '../util/format';
 import { Playlist } from '../models/playlist';
 import { InView } from './in-view';
 import { PlaylistRow } from './playlist-row';
+import { ProgressBar } from './progress-bar';
 
 @Component({
   selector: 'app-sidebar',
-  imports: [PlaylistRow, InView, CdkDropList, CdkDrag, CdkDragHandle],
+  imports: [PlaylistRow, InView, CdkDropList, CdkDrag, CdkDragHandle, ProgressBar],
   template: `
-    <div class="progress" [class.on]="library.progress() !== null" role="progressbar" aria-label="Checking playlists"
-      aria-valuemin="0" aria-valuemax="100" [attr.aria-valuenow]="progressPct()" [attr.aria-hidden]="library.progress() === null"
-      title="Checking your playlists for changes">
-      <i [style.width.%]="progressPct()"></i>
-    </div>
+    <app-progress-bar [value]="library.progress()" label="Checking your playlists for changes" />
     <section class="targets" aria-label="Favourites">
       <header class="fav-head">
         <span>FAVOURITES</span>
@@ -61,11 +58,6 @@ import { PlaylistRow } from './playlist-row';
   styles: `
     :host { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-radius: 12px;
       padding: 8px; gap: 8px; position: relative; overflow: hidden; }
-    /* Library check progress: a thin bar along the top edge, above Favourites. */
-    .progress { position: absolute; top: 0; left: 0; right: 0; height: 5px; opacity: 0; transition: opacity .4s;
-      pointer-events: none; }
-    .progress.on { opacity: 1; background: var(--line); }
-    .progress i { display: block; height: 100%; background: var(--accent); transition: width .3s ease-out; }
     .targets { flex: 0 1 auto; max-height: 60%; overflow-y: auto; padding: 8px 0 0; }
     .targets header { padding-top: 4px; }
     .fav { display: flex; align-items: center; background: var(--panel); }
@@ -100,7 +92,6 @@ export class Sidebar {
   protected readonly library = inject(MusicLibrary);
   protected readonly state = inject(PlaybackState);
   protected readonly filter = signal('');
-  protected readonly progressPct = computed(() => Math.round((this.library.progress() ?? 1) * 100));
   protected readonly editing = signal(false);
   /** Uncommitted favourite ids while editing; null otherwise. */
   private readonly draft = signal<string[] | null>(null);

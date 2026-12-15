@@ -2,7 +2,7 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Track } from '../models/track';
+import { isPending, Track } from '../models/track';
 
 export type SortKey = 'title' | 'album' | 'bpm' | 'key' | 'mood' | 'duration' | 'added';
 export const SORT_KEYS: readonly SortKey[] = ['title', 'album', 'bpm', 'key', 'mood', 'duration', 'added'];
@@ -37,6 +37,7 @@ export function emotionifyDistance(valence: number | undefined, energy: number |
 
 /** The number or string a track sorts by, or undefined if it has none (those sort last either way). */
 function sortValue(key: SortKey, t: Track, v: SortValues): number | string | undefined {
+  if (isPending(t)) return undefined;
   switch (key) {
     case 'title': return t.title;
     case 'album': return t.album;
@@ -53,6 +54,9 @@ function sortValue(key: SortKey, t: Track, v: SortValues): number | string | und
  * stable sort, so ties keep natural order; descending is the exact reverse of ascending. Tracks
  * with no value for the column (e.g. features not loaded yet) always go last. For "mood" ascending
  * is Emotionify order and descending is reverse Emotionify order.
+ *
+ * Tracks still to load (pending entries of a long playlist) go last too, in their own order:
+ * as each page arrives its tracks take their sorted places among those already shown.
  */
 export function sortTracks(tracks: Track[], sort: SortState | null, valuesOf: (t: Track) => SortValues): Track[] {
   if (!sort) return tracks;

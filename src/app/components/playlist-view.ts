@@ -9,11 +9,13 @@ import { Emotionify } from '../services/emotionify';
 import { Cover } from './cover';
 import { CoverMenuState } from './cover-menu';
 import { TrackTable } from './track-table';
+import { ProgressBar } from './progress-bar';
 
 @Component({
   selector: 'app-playlist-view',
-  imports: [Cover, TrackTable],
+  imports: [Cover, TrackTable, ProgressBar],
   template: `
+    <app-progress-bar [value]="state.loadProgress()" label="Loading tracks" />
     @if (state.selected(); as p) {
       <header [style.--tint]="p.color">
         @let mode = emotionify.modes().get(p.id);
@@ -43,18 +45,24 @@ import { TrackTable } from './track-table';
           </div>
         }
       </div>
-      @if (state.loading()) { <p class="loading" role="status">Loading tracks…</p> }
+      @if (state.loadError(); as err) {
+        <p class="error" role="alert">Couldn't load this playlist: {{ err }}
+          <button class="pill" (click)="retry(p.id)">Retry</button></p>
+      } @else if (state.loading() && !p.tracks.length) {
+        <p class="loading" role="status">Loading tracks…</p>
+      }
       <app-track-table [tracks]="state.shownTracks()" />
     }
   `,
   styles: `
-    :host { display: flex; flex-direction: column; min-height: 0; border-radius: 12px; overflow: hidden;
+    :host { display: flex; flex-direction: column; min-height: 0; border-radius: 12px; overflow: hidden; position: relative;
       background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 28%, #101018) 0, var(--panel) 340px); }
     header { display: flex; gap: 20px; align-items: flex-end; padding: 22px 20px 0; }
     h1 { margin: 0; font-size: 44px; line-height: 1.1; font-weight: 800; }
     p { margin: 8px 0 0; font-size: 13px; color: var(--text-2); }
     .owner { margin-top: 4px; font-size: 11px; color: var(--muted); }
     .loading { padding: 0 20px 8px; }
+    .error { padding: 0 20px 8px; color: var(--text); display: flex; gap: 12px; align-items: center; }
     .meta { padding-bottom: 6px; min-width: 0; }
     .buttons { display: flex; gap: 14px; align-items: center; padding: 28px 20px 18px; }
     .play { width: 48px; height: 48px; border-radius: 50%; border: 0; background: var(--accent);
@@ -81,7 +89,9 @@ export class PlaylistView {
   protected readonly coverMenu = inject(CoverMenuState);
   protected readonly summary = computed(() => {
     const p = this.state.selected();
-    return p ? `${plural(p.tracks.length, 'track')}, ${formatTotal(p.durationSec)}` : '';
+    if (!p) return '';
+    // Until every track is in, the running time isn't known.
+    return `${plural(p.tracks.length, 'track')}, ${p.unloaded ? `${p.unloaded.toLocaleString()} still to load` : formatTotal(p.durationSec)}`;
   });
 
   protected readonly menuOpen = signal(false);
@@ -98,6 +108,10 @@ export class PlaylistView {
     const n = this.state.selected()?.hiddenIds?.length ?? 0;
     return `${plural(n, 'track')} you moved out can't be removed from this playlist, so Setlist hides ${n === 1 ? 'it' : 'them'}`;
   });
+
+  protected retry(id: string): void {
+    void this.state.select(id);
+  }
 
   protected playAll(): void {
     this.state.playFirst();

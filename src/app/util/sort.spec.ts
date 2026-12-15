@@ -2,7 +2,7 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Track } from '../models/track';
+import { pendingTrack, Track } from '../models/track';
 import { sortTracks } from './sort';
 
 const t = (id: string, extra: Partial<Track> = {}): Track =>
@@ -37,5 +37,13 @@ describe('sortTracks', () => {
     const x = t('x', { addedAt: '2026-03-01T00:00:00Z' }), y = t('y', { addedAt: '2025-12-31T23:00:00Z' }), z = t('z');
     expect(ids(sortTracks([x, z, y], { key: 'added', dir: 'asc' }, () => ({})))).toBe('yxz');
     expect(ids(sortTracks([x, z, y], { key: 'added', dir: 'desc' }, () => ({})))).toBe('xyz');
+  });
+});
+
+describe('sortTracks with tracks still loading', () => {
+  it('sorts the loaded ones and keeps pending entries last, in their own order', () => {
+    const [p1, p2] = [pendingTrack(), pendingTrack()];
+    const out = sortTracks([p1, t('b'), p2, t('a')], { key: 'title', dir: 'desc' }, () => ({}));
+    expect(out.map(x => x.id)).toEqual(['b', 'a', p1.id, p2.id]);
   });
 });

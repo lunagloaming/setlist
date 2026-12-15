@@ -4,10 +4,17 @@
  */
 import { Injectable, signal } from '@angular/core';
 
+/** A button on a toast: pressing it runs `run` and dismisses the toast. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export interface Toast {
   id: number;
   key: string;
   text: string;
+  action?: ToastAction;
 }
 
 /** Short messages that dismiss themselves. */
@@ -18,9 +25,9 @@ export class Toasts {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Show a message. A message with the same `key` replaces the earlier one instead of stacking. */
-  show(text: string, key = text, ms = 5000): void {
+  show(text: string, key = text, ms = 5000, action?: ToastAction): void {
     this.dismiss(key);
-    this.items.update(l => [...l, { id: this.nextId++, key, text }]);
+    this.items.update(l => [...l, { id: this.nextId++, key, text, ...(action && { action }) }]);
     this.timers.set(key, setTimeout(() => this.dismiss(key), ms));
   }
 

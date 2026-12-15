@@ -28,3 +28,20 @@ export interface Track {
   /** Largest artwork, shown when hovering the now-playing image. */
   largeImageUrl?: string;
 }
+
+/**
+ * Id prefix of a pending entry: a place in a playlist whose track hasn't been fetched yet (long
+ * playlists load page by page, as their rows come into view). Shown as a grey row; never played.
+ */
+export const PENDING_PREFIX = 'loading:';
+let pendingSeq = 0;
+
+/** A new pending entry. Each is its own object (and id), so rows and queue entries stay distinct. */
+export function pendingTrack(): Track {
+  const id = `${PENDING_PREFIX}${++pendingSeq}`;
+  return { id, title: '', artists: '', album: '', durationSec: 0, color: 'var(--line)' };
+}
+
+export function isPending(t: { id: string } | undefined): boolean {
+  return !!t && t.id.startsWith(PENDING_PREFIX);
+}

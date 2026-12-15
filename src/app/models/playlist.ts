@@ -27,6 +27,11 @@ export interface PlaylistDetail extends Playlist {
   /** Only when some of its tracks are hidden: every track in Spotify's order, and the hidden ids. */
   allTracks?: Track[];
   hiddenIds?: string[];
+  /**
+   * Entries not fetched yet (pending tracks, see models/track isPending): present only while some
+   * are. A long playlist loads the pages that are on screen, or otherwise needed, and no more.
+   */
+  unloaded?: number;
 }
 
 import type { Track } from './track';

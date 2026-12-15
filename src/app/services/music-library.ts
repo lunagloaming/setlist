@@ -2,11 +2,17 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Signal } from '@angular/core';
+import { Signal, signal } from '@angular/core';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
 import { TrackFeatures } from './spotify-playlists';
 import { Move } from '../util/emotionify';
+
+/**
+ * What matters in a playlist that has changed (see MusicLibrary.refreshIfChanged): the playing
+ * track, if it plays from there, and the rows on screen.
+ */
+export interface Focus { playing?: Track; onScreen: Track[] }
 
 /** How a long reorder is getting on: moves done of total, and any rate-limit wait (seconds). */
 export interface ReorderProgress {
@@ -47,12 +53,31 @@ export abstract class MusicLibrary {
    * (the open playlist, in displayed order). Each call supersedes the previous one.
    */
   abstract wantFeatures(visible: string[], all: string[]): void;
+  /**
+   * The playlist as it is known now. A long playlist that isn't cached comes back at once with
+   * pending entries (grey rows) in place of the tracks not fetched yet; fetch them with want().
+   */
   abstract getPlaylist(id: string): Promise<PlaylistDetail>;
   /**
-   * Ask the source whether a playlist changed since its tracks were cached (a quick check, not a
-   * full load). Resolves to true if it did; the next getPlaylist() then loads the new version.
+   * Playlists whose tracks changed in the background (pages arriving, a change on Spotify merged
+   * in), by id: the newest detail, as getPlaylist() would give it now.
    */
-  async refreshIfChanged(_id: string): Promise<boolean> {
+  readonly updated: Signal<ReadonlyMap<string, PlaylistDetail>> = signal(new Map());
+  /** How far the track requests in progress for a playlist have got (0..1), by id; absent when none are. */
+  readonly loadProgress: Signal<ReadonlyMap<string, number>> = signal(new Map());
+  /**
+   * Fetch these pending entries of a playlist (the rows on screen, or the track about to play).
+   * `urgent`: ahead of bulk work. Resolves once they are in (see updated), rejects if that failed.
+   */
+  async want(_id: string, _entries: Track[], _urgent = true): Promise<void> {}
+  /**
+   * Ask the source whether a playlist changed since its tracks were cached (a quick check, not a
+   * full load). Resolves to true if it did; the next getPlaylist() then gives the new version.
+   * Only what matters now is refetched: the pages of the `focus` entries (the playing track is
+   * hunted for if it moved off its page). Nothing waits for the rest, sorted or not. The rest becomes pending, to
+   * load when shown or needed; tracks that stayed keep their objects.
+   */
+  async refreshIfChanged(_id: string, _focus: Focus = { onScreen: [] }): Promise<boolean> {
     return false;
   }
   /**
@@ -67,6 +92,10 @@ export abstract class MusicLibrary {
    * entries included, so positions match the source's (see spotify-playlists PLACEHOLDER_PREFIX).
    */
   abstract trackList(id: string): Promise<Track[]>;
+  /** trackList() if every track is already loaded (no network), else null. */
+  async loadedTracks(id: string): Promise<Track[] | null> {
+    return this.trackList(id);
+  }
   /**
    * Rearrange a playlist with single-track moves, one request at a time (see util/emotionify
    * reorderMoves for the index conventions). `progress` hears how many are done, and about waits.

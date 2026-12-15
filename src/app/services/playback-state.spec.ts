@@ -5,7 +5,7 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { PlaylistDetail } from '../models/playlist';
-import { Track } from '../models/track';
+import { isPending, pendingTrack, Track } from '../models/track';
 import { MusicLibrary } from './music-library';
 import { indexOfEntry, PlaybackState } from './playback-state';
 import { SpotifyPlayer } from './spotify-player';
@@ -29,6 +29,14 @@ function setup(session?: unknown, keepStorage = false) {
     targets: signal([]),
     sources: signal([]),
     busy: signal(false),
+    durations: signal(new Map()),
+    updated: signal(new Map<string, PlaylistDetail>()),
+    loadProgress: signal(new Map<string, number>()),
+    /** Fill-ins for pending entries, as the library would fetch them: pending entry → loaded track. */
+    fills: new Map<Track, Track>(),
+    wanted: [] as Track[][],
+    async want(_id: string, entries: Track[]) { this.wanted.push(entries); },
+    trackList: async () => [],
     features: signal(new Map()),
     featuresAvailable: signal(true),
     refreshIfChanged: async () => false,
@@ -47,7 +55,7 @@ function setup(session?: unknown, keepStorage = false) {
     state.selectedId.set(id);
     state.selected.set({ id, name: id, owner: '', color: '#000', trackIds: [], tracks, durationSec: 0 } as PlaylistDetail);
   };
-  return { state, plays, open };
+  return { state, plays, open, library };
 }
 
 afterEach(() => TestBed.resetTestingModule());
@@ -137,5 +145,32 @@ describe('indexOfEntry', () => {
     expect(indexOfEntry([a1, b, a2], track('a'), 2)).toBe(2);
     expect(indexOfEntry([a1, b, a2], track('a'), -1)).toBe(0);
     expect(indexOfEntry([a1, b], track('x'), 0)).toBe(-1);
+  });
+});
+
+describe('PlaybackState with tracks still to load', () => {
+  it("doesn't play a grey row", () => {
+    const { state, plays } = setup();
+    state.play(pendingTrack(), [track('a')]);
+    expect(state.current()).toBeNull();
+    expect(plays).toEqual([]);
+  });
+
+  it('stepping onto a track not loaded yet fetches it, then plays what arrived in its place', async () => {
+    const { state, open, library, plays } = setup();
+    const a = track('a'), p = pendingTrack(), b = track('b');
+    open('p', [a, p]);
+    state.play(a, state.shownTracks());
+    library.getPlaylist = (async () => {
+      const d = { id: 'p', name: 'p', owner: '', color: '#000', trackIds: [], tracks: [a, b], durationSec: 0 } as PlaylistDetail;
+      state.selected.set(d); // as the library's update would
+      return d;
+    }) as never;
+    expect(state.next()).toBe(true);
+    await new Promise(r => setTimeout(r));
+    expect(library.wanted.at(-1)).toEqual([p]);
+    expect(state.current()).toBe(b);
+    expect(isPending(state.current()!)).toBe(false);
+    expect(plays.at(-1)?.id).toBe('b');
   });
 });

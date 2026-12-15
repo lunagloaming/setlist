@@ -2,15 +2,28 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { computed, effect, inject, Injectable, signal, untracked } from '@angular/core';
+import { computed, DestroyRef, effect, inject, Injectable, signal, untracked } from '@angular/core';
 import { PlaylistDetail } from '../models/playlist';
-import { Track } from '../models/track';
-import { MusicLibrary } from './music-library';
+import { isPending, Track } from '../models/track';
+import { Focus, MusicLibrary } from './music-library';
 import { SpotifyPlayer } from './spotify-player';
 import { OptionalColumn, TableColumns } from './table-columns';
 import { SORT_KEYS, SortKey, SortState, sortTracks, SortValues } from '../util/sort';
+import { formatTotal, plural } from '../util/format';
+import { Toasts } from './toasts';
+/** A playlist this long (see large-playlists) gets a warning before a sort loads all of it. */
+import { LARGE_PLAYLIST } from './large-playlists';
 
 const SESSION_KEY = 'setlist.session';
+
+/** How often the open playlist is checked for changes made elsewhere (ms), while the tab is in view. */
+const CHECK_EVERY_MS = 30_000;
+/**
+ * Set while a sort is loading the whole of a playlist, cleared when that finishes or the page is
+ * closed normally. Found at start-up, it means the tab died mid-load (most likely the browser ran
+ * out of memory or discarded the tab): that playlist is then shown unsorted rather than tried again.
+ */
+const BULK_KEY = 'setlist.bulkLoad';
 
 /** Where a track starts when the user picks or skips to it: a fifth of the way in, past most intros. */
 function introSkip(track: Track): number {
@@ -87,6 +100,27 @@ export class PlaybackState {
   readonly selectedId = signal<string | null>(null);
   readonly selected = signal<PlaylistDetail | null>(null);
   readonly loading = signal(false);
+  /** Why the open playlist couldn't be loaded, if it couldn't (shown with a Retry button). */
+  readonly loadError = signal<string | null>(null);
+  /** How far the open playlist's track requests have got (0..1), while some are in progress. */
+  readonly loadProgress = computed<number | null>(() => {
+    const id = this.selectedId();
+    return id ? this.library.loadProgress().get(id) ?? null : null;
+  });
+  /**
+   * Counts changes found on Spotify to the open playlist while it is sorted: the table then goes
+   * to the top, and to the playing track once that has loaded.
+   */
+  readonly sortedChanged = signal(0);
+  /** The open playlist's rows on screen (the table reports them): what a change check refetches. */
+  onScreen: Track[] = [];
+  /** Where each playlist's list was scrolled to (px), so coming back to one returns to the same rows. */
+  readonly scrollTops = new Map<string, number>();
+  /**
+   * Playlists shown in their own order whatever the sort, because loading all of one to sort it
+   * failed or killed the tab before. Choosing a sort again (a column heading) tries once more.
+   */
+  readonly unsortable = signal<ReadonlySet<string>>(new Set());
   /** Show the open playlist's hidden tracks too (dimmed); off again when another playlist opens. */
   readonly showHidden = signal(false);
   /** The open playlist's tracks as the table shows them: with or without the hidden ones. */
@@ -131,8 +165,14 @@ export class PlaybackState {
    */
   readonly queue = computed(() => {
     const base = this.queueBase();
-    return this.queueSource() ? sortTracks(base, this.effectiveSort(), this.sortValues()) : base;
+    const source = this.queueSource();
+    return source ? sortTracks(base, this.sortFor(source), this.sortValues()) : base;
   });
+
+  /** The sort a playlist is shown in: the one in effect, unless the playlist is unsortable. */
+  sortFor(id: string | null | undefined): SortState | null {
+    return id && this.unsortable().has(id) ? null : this.effectiveSort();
+  }
   /** Where the playing track last was in the queue (a hint for telling duplicates apart). */
   private readonly queuePos = signal(-1);
   /** Index of the playing track in the queue, or -1 (e.g. it was taken out of it). */
@@ -150,6 +190,9 @@ export class PlaybackState {
   private displayed: Track[] | null = null;
 
   private session = loadSession();
+  private readonly toasts = inject(Toasts);
+  /** Playlists being loaded whole for a sort. */
+  private readonly bulkLoads = new Set<string>();
 
   constructor() {
     this.engine.listen(
@@ -169,9 +212,53 @@ export class PlaybackState {
     addEventListener('pagehide', () => {
       this.savePlayback();
       this.unloading = true;
+      this.clearBulkMark(); // a normal close, not a crash
     });
-    addEventListener('pageshow', () => { this.unloading = false; }); // restored from the back/forward cache
-    addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.savePlayback(); });
+    addEventListener('pageshow', () => { // restored from the back/forward cache
+      this.unloading = false;
+      for (const id of this.bulkLoads) this.markBulk(id);
+    });
+    addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this.savePlayback();
+      else void this.checkForChanges();
+    });
+    this.noticeCrash();
+
+    // Every so often, check the open playlist for changes made elsewhere and merge them in.
+    const checks = setInterval(() => void this.checkForChanges(), CHECK_EVERY_MS);
+    inject(DestroyRef).onDestroy(() => clearInterval(checks));
+
+    // Tracks that arrive in the background (pages of a long playlist, changes merged in): show
+    // them in the open playlist, and keep the queue's playlist up to date when it isn't the open one.
+    let applied = new Map<string, PlaylistDetail>();
+    effect(() => {
+      const updated = this.library.updated();
+      const id = this.selectedId();
+      const source = this.queueSource();
+      untracked(() => {
+        const d = id ? updated.get(id) : undefined;
+        if (d && d !== applied.get(id!) && this.selected()?.id === id) this.selected.set(d);
+        const q = source && source !== id ? updated.get(source) : undefined;
+        if (q && q !== applied.get(source!) && this.queueBase().length > 1) this.queueBase.set(q.tracks);
+      });
+      applied = new Map(updated);
+    });
+
+    // A sort shows the loaded tracks in order at once; the rest of the playlist loads behind them.
+    effect(() => {
+      const p = this.selected();
+      if (p?.unloaded && this.sortFor(p.id)) untracked(() => this.loadAllForSort(p));
+    });
+
+    // The tracks either side of the playing one are loaded ahead, so next and previous don't wait.
+    effect(() => {
+      const queue = this.queue();
+      const i = this.queueIndex();
+      const source = this.queueSource();
+      if (!source || i < 0) return;
+      const near = [queue[i - 1], queue[i + 1]].filter((t): t is Track => isPending(t));
+      if (near.length) untracked(() => this.library.want(source, near).catch(() => {}));
+    });
 
     // Restore the last playlist once the library knows about it; failing that, the first favourite.
     let restored = false;
@@ -257,6 +344,7 @@ export class PlaybackState {
 
   async select(id: string): Promise<void> {
     if (this.selectedId() !== id) this.showHidden.set(false);
+    this.loadError.set(null);
     this.selectedId.set(id);
     this.save({ playlistId: id });
     // Show the header straight away; tracks arrive once loaded (immediately if cached).
@@ -264,7 +352,7 @@ export class PlaybackState {
     if (known) this.selected.set({ ...known, tracks: [], durationSec: 0 });
     this.loading.set(true);
     // Meanwhile, check the cached copy is still current; if not, show the reloaded playlist.
-    const changed = this.library.refreshIfChanged(id).catch(err => {
+    const changed = this.library.refreshIfChanged(id, this.focusOf(id)).catch(err => {
       console.warn('Could not check playlist for changes', err);
       return false;
     });
@@ -273,17 +361,118 @@ export class PlaybackState {
       if (this.selectedId() === id) this.selected.set(detail);
       if ((await changed) && this.selectedId() === id) {
         const fresh = await this.library.getPlaylist(id);
-        if (this.selectedId() === id) this.selected.set(fresh);
+        if (this.selectedId() === id) {
+          this.selected.set(fresh);
+          if (this.sortFor(id)) this.sortedChanged.update(n => n + 1);
+        }
       }
     } catch (err) {
       console.warn('Could not load playlist', err);
+      if (this.selectedId() === id) this.loadError.set(err instanceof Error ? err.message : String(err));
     } finally {
       if (this.selectedId() === id) this.loading.set(false);
     }
   }
 
+  private checkingChanges = false;
+
+  /**
+   * What matters in a playlist when it has changed: the playing track if it plays from there, and
+   * the rows on screen. Sorted or not: a sorted playlist then loads the rest in the background (see
+   * loadAllForSort), its rows updating as pages arrive.
+   */
+  private focusOf(id: string): Focus {
+    const playing = this.queueSource() === id ? this.playingEntry() ?? undefined : undefined;
+    return { playing, onScreen: id === this.selectedId() ? this.onScreen : [] };
+  }
+
+  /**
+   * Has the open playlist changed on Spotify (another device, a collaborator)? If so the library
+   * merges the change into what is shown: a track or three added or moved, not a new list.
+   */
+  private async checkForChanges(): Promise<void> {
+    const id = this.selectedId();
+    if (!id || this.checkingChanges || this.loading() || document.visibilityState !== 'visible') return;
+    this.checkingChanges = true;
+    try {
+      if (await this.library.refreshIfChanged(id, this.focusOf(id))) {
+        await this.reload(id);
+        if (this.selectedId() === id && this.sortFor(id)) this.sortedChanged.update(n => n + 1);
+      }
+    } catch (err) {
+      console.warn('Could not check playlist for changes', err);
+    } finally {
+      this.checkingChanges = false;
+    }
+  }
+
+  /**
+   * Load every track of a playlist for the sort, warning first if it is a big one. Memory errors
+   * and a tab that dies mid-load (see BULK_KEY) leave the playlist in its own order instead.
+   */
+  private loadAllForSort(p: PlaylistDetail): void {
+    if (this.bulkLoads.has(p.id)) return;
+    this.bulkLoads.add(p.id);
+    const count = p.tracks.length;
+    if (count >= LARGE_PLAYLIST) {
+      const sec = this.library.durations().get(p.id);
+      const size = `${plural(count, 'track')}${sec ? ` (${formatTotal(sec)})` : ''}`;
+      this.toasts.show(`“${p.name}” has ${size}. Sorting it means loading every one, which takes a while `
+        + 'and a lot of the browser’s memory. Sorted tracks show as they arrive.', `bulk:${p.id}`, 10_000);
+    }
+    this.markBulk(p.id, p.name);
+    this.library.trackList(p.id).then(() => {}, err => {
+      const outOfMemory = err instanceof RangeError || (err instanceof DOMException && err.name === 'QuotaExceededError');
+      console.warn('Could not load the whole playlist for sorting', err);
+      if (outOfMemory) this.unsortable.update(s => new Set(s).add(p.id));
+      this.toasts.show(outOfMemory
+        ? `The browser ran short of memory loading “${p.name}”, so it stays in playlist order`
+        : `Couldn't load all of “${p.name}” to sort it: ${err instanceof Error ? err.message : String(err)}`,
+        `bulk:${p.id}`, 10_000);
+    }).finally(() => {
+      this.bulkLoads.delete(p.id);
+      if (!this.bulkLoads.size) this.clearBulkMark();
+      else for (const id of this.bulkLoads) this.markBulk(id);
+    });
+  }
+
+  private markBulk(id: string, name?: string): void {
+    try {
+      const known = [...this.library.targets(), ...this.library.sources()].find(x => x.id === id);
+      localStorage.setItem(BULK_KEY, JSON.stringify({ id, name: name ?? known?.name ?? 'a playlist' }));
+    } catch { /* storage full or disabled */ }
+  }
+
+  private clearBulkMark(): void {
+    try {
+      localStorage.removeItem(BULK_KEY);
+    } catch { /* storage disabled */ }
+  }
+
+  /**
+   * At start-up: did the last visit end mid-way through loading a playlist for a sort (the tab
+   * crashed or was killed, most likely for memory), or did the browser discard this tab?
+   */
+  private noticeCrash(): void {
+    let mark: { id?: unknown; name?: unknown } | null = null;
+    try {
+      mark = JSON.parse(localStorage.getItem(BULK_KEY) ?? 'null');
+    } catch { /* unreadable: nothing to report */ }
+    this.clearBulkMark();
+    if (mark && typeof mark.id === 'string') {
+      this.unsortable.update(s => new Set(s).add(mark.id as string));
+      this.toasts.show(`Setlist stopped while loading all of “${String(mark.name)}” to sort it, probably out of memory. `
+        + 'It shows in playlist order for now; choose a sort to try again.', 'crash', 15_000);
+    } else if ((document as Document & { wasDiscarded?: boolean }).wasDiscarded) {
+      this.toasts.show('The browser closed this tab to save memory; Setlist picked up where it left off', 'crash', 10_000);
+    }
+  }
+
   /** Column header click: ascending, then descending, then back to natural order. */
   cycleSort(key: SortKey): void {
+    // Choosing a sort tries again on a playlist that couldn't be sorted before.
+    const open = this.selectedId();
+    if (open && this.unsortable().has(open)) this.unsortable.update(u => { const n = new Set(u); n.delete(open); return n; });
     const s = this.sort();
     this.setSort(s?.key !== key ? { key, dir: 'asc' } : s.dir === 'asc' ? { key, dir: 'desc' } : null);
   }
@@ -310,6 +499,7 @@ export class PlaybackState {
    * playlist becomes the queue's source; otherwise the list itself is the queue.
    */
   play(track: Track, from: Track[] = this.displayed ?? this.shownTracks(), position = 0): void {
+    if (isPending(track)) return; // a grey row: not loaded yet
     const fromOpenPlaylist = from === this.displayed || from === this.shownTracks();
     const source = fromOpenPlaylist ? (this.selected()?.id ?? undefined) : undefined;
     this.queueSource.set(source);
@@ -464,8 +654,30 @@ export class PlaybackState {
     } else if (i >= 0) {
       n = queue[i + delta];
     }
+    if (n && isPending(n)) {
+      void this.stepToPending(n, skipIntro);
+      return true;
+    }
     if (n) this.playEntry(n, skipIntro ? introSkip(n) : 0);
     return !!n;
+  }
+
+  /** The next track hasn't loaded yet (a long playlist): fetch it, then play what is in its place. */
+  private async stepToPending(n: Track, skipIntro: boolean): Promise<void> {
+    const source = this.queueSource();
+    const k = this.queue().indexOf(n);
+    if (!source || k < 0) return;
+    try {
+      await this.library.want(source, [n]);
+      const d = await this.library.getPlaylist(source);
+      if (this.queueSource() !== source) return; // something else started meanwhile
+      this.queueBase.set(source === this.selectedId() ? this.shownTracks() : d.tracks);
+      const loaded = this.queue()[k];
+      if (loaded && !isPending(loaded)) this.playEntry(loaded, skipIntro ? introSkip(loaded) : 0);
+    } catch (err) {
+      console.warn('Could not load the next track', err);
+      this.toasts.show("Couldn't load the next track", 'edit');
+    }
   }
 
   private setPlaying(on: boolean): void {

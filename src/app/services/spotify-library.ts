@@ -6,13 +6,16 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  API, ApiAudioFeatures, isPlaceholder, isPlayableId, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  API, ApiAudioFeatures, isPlaceholder, isPlayableId, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, ITEMS_PAGE, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, PagesReply, PagesWorkerMessage, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
-import { Track } from '../models/track';
-import { MusicLibrary, ReorderProgress } from './music-library';
+import { isPending, pendingTrack, Track } from '../models/track';
+import { Focus, MusicLibrary, ReorderProgress } from './music-library';
 import { Move } from '../util/emotionify';
+import { Pacer } from '../util/pacer';
+import { Limiter } from '../util/limiter';
+import { reconcile } from '../util/reconcile';
 import { Toasts } from './toasts';
 import { HiddenTracks } from './hidden-tracks';
 
@@ -28,6 +31,34 @@ const PACE_SLOW_MS = 1000;
 const MAX_RATE_LIMIT_WAIT_SEC = 60;
 /** Give up on a request after this many 429s in a row. */
 const MAX_RATE_LIMIT_RETRIES = 6;
+/** The library check after a page load fetches tracks only of playlists up to this long. */
+const BACKGROUND_MAX_TRACKS = 2000;
+/** A playlist up to this many pages long is refetched whole when it changes (see checkForChange). */
+const SMALL_PLAYLIST_PAGES = 5;
+/**
+ * After a change, the playing track is looked for this many pages either side of where it was
+ * (it may have been removed, and reading the whole playlist to be sure is what we avoid).
+ */
+const MAX_HUNT_PAGES = 10;
+/** A bulk request (not for the screen) for more pages than this goes to a worker (see bulkPages). */
+const WORKER_MIN_PAGES = 3;
+/** Pages of playlist items fetched at once (rows on screen go ahead of bulk loads). */
+const PAGE_CONCURRENCY = 4;
+
+/**
+ * A playlist's tracks for one snapshot, in the session cache. `list` is set once they are known:
+ * for a long playlist not cached, a list as long as the playlist with pending entries (see
+ * models/track isPending) where pages haven't been fetched, filled in place as they arrive.
+ */
+interface Entry {
+  snapshotId: string;
+  tracks: Promise<Track[]>;
+  list?: Track[];
+  /** Pages being fetched, by page number. */
+  pages?: Map<number, Promise<void>>;
+  /** The worker fetching many of its pages (see bulkPages), and the pages it has yet to deliver. */
+  bulk?: { worker: Worker; left: Set<number> };
+}
 
 /**
  * When Spotify refused audio features, remembered so the next visit starts without those columns;
@@ -48,7 +79,10 @@ function featuresRefusedRecently(): boolean {
 /** Share of the library-check progress bar given to fetching the playlist list (the rest is tracks). */
 const LIST_SHARE = 0.2;
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+/** For the Pacer: a 429 is a rate limit, with Spotify's Retry-After when the browser let us read it. */
+function rateLimitOf(err: unknown): number | undefined | false {
+  return err instanceof SpotifyApiError && err.status === 429 ? err.retryAfterSec : false;
+}
 
 /** A Spotify Web API request that came back with an error status. */
 export class SpotifyApiError extends Error {
@@ -113,7 +147,12 @@ export class SpotifyLibrary extends MusicLibrary {
    * Session-only track cache. An entry is used only while its snapshotId equals the playlist's
    * current one, so a changed playlist can never be shown from an old copy.
    */
-  private readonly details = new Map<string, { snapshotId: string; tracks: Promise<Track[]> }>();
+  private readonly details = new Map<string, Entry>();
+  override readonly updated = signal<ReadonlyMap<string, PlaylistDetail>>(new Map());
+  override readonly loadProgress = signal<ReadonlyMap<string, number>>(new Map());
+  /** Requests for a playlist's track pages since it was last idle: asked, and finished. */
+  private readonly pageCounts = new Map<string, { asked: number; done: number }>();
+  private readonly pageLimiter = new Limiter(PAGE_CONCURRENCY);
 
   /** Runtime of each playlist whose tracks are known, valid for the stated snapshot. */
   private readonly runtimes = signal(new Map<string, { snapshotId: string; sec: number; modified: string }>());
@@ -282,22 +321,48 @@ export class SpotifyLibrary extends MusicLibrary {
    * without tracks hidden by removeTrack().
    */
   async getPlaylist(id: string): Promise<PlaylistDetail> {
-    const { p, tracks: raw } = await this.loadPlaylist(id);
+    const { p, tracks } = await this.loadPlaylist(id);
+    return this.detailOf(id, p, tracks);
+  }
+
+  private detailOf(id: string, p: Playlist, raw: Track[]): PlaylistDetail {
     const all = raw.filter(t => !isPlaceholder(t));
     const tracks = this.hidden.filter(id, all);
+    let unloaded = 0;
+    for (const t of all) if (isPending(t)) unloaded++;
     const detail: PlaylistDetail = {
       ...p, trackIds: tracks.map(t => t.id), tracks, durationSec: tracks.reduce((s, t) => s + t.durationSec, 0),
+      ...(unloaded && { unloaded }),
     };
     if (tracks.length === all.length) return detail;
     const shown = new Set(tracks.map(t => t.id));
     return { ...detail, allTracks: all, hiddenIds: [...new Set(all.map(t => t.id).filter(t => !shown.has(t)))] };
   }
 
+  /** Tell the UI a playlist's tracks changed in the background (see MusicLibrary.updated). */
+  private publish(id: string): void {
+    const p = this.all().find(x => x.id === id);
+    const list = this.details.get(id)?.list;
+    if (p && list) this.updated.update(m => new Map(m).set(id, this.detailOf(id, p, list)));
+  }
+
   /**
    * The playlist's tracks exactly as Spotify has them, placeholders included, so positions match
-   * the API's (use these, never getPlaylist's, for any position sent to Spotify).
+   * the API's (use these, never getPlaylist's, for any position sent to Spotify). Every one of
+   * them: pages not fetched yet are fetched first (for what needs the whole list, as a re-sort).
    */
   private async allTracks(id: string): Promise<Track[]> {
+    for (let tries = 0; ; tries++) {
+      const tracks = await this.knownTracks(id);
+      const missing = tracks.filter(isPending);
+      if (!missing.length) return tracks;
+      if (tries >= 3) throw new Error("Couldn't load the whole playlist");
+      await this.want(id, missing, false);
+    }
+  }
+
+  /** The tracks as far as they are known: entries not fetched yet are pending (positions are right). */
+  private async knownTracks(id: string): Promise<Track[]> {
     return (await this.loadPlaylist(id)).tracks;
   }
 
@@ -306,26 +371,190 @@ export class SpotifyLibrary extends MusicLibrary {
     const snapshotId = this.snapshots.get(id);
     if (!p || snapshotId === undefined) throw new Error(`Unknown playlist ${id}`);
     let entry = this.details.get(id);
-    if (entry?.snapshotId !== snapshotId) {
-      const tracks = this.loadTracks(id, snapshotId);
-      entry = { snapshotId, tracks };
-      this.details.set(id, entry);
-      void tracks.then(t => {
-        this.recordRuntime(id, snapshotId, t);
-        if (p.trackCount !== t.length) this.all.update(l => l.map(x => (x.id === id ? { ...x, trackCount: t.length } : x)));
-      }, () => {});
-      // Don't cache failures.
-      tracks.catch(() => { if (this.details.get(id) === entry) this.details.delete(id); });
+    if (entry?.snapshotId !== snapshotId) entry = this.hold(id, snapshotId, this.loadTracks(id, snapshotId, p.trackCount ?? 0));
+    const tracks = await entry.tracks;
+    return { p: this.all().find(x => x.id === id) ?? p, tracks: this.details.get(id)?.list ?? tracks };
+  }
+
+  /**
+   * Keep `load` as the playlist's tracks for this snapshot in the session cache; once in, record
+   * its runtime and save it (`save`) if it is whole, and publish it. Failures aren't kept.
+   */
+  private hold(id: string, snapshotId: string, load: Promise<{ tracks: Track[]; save: boolean }>): Entry {
+    const entry: Entry = { snapshotId, tracks: load.then(r => r.tracks) };
+    entry.tracks.catch(() => {}); // the caller hears of a failure; this copy needn't
+    this.details.set(id, entry);
+    load.then(({ tracks, save }) => {
+      entry.list = tracks;
+      if (this.details.get(id) === entry) this.settled(id, entry, save);
+    }, () => { if (this.details.get(id) === entry) this.details.delete(id); });
+    return entry;
+  }
+
+  /** The entry's list changed (or arrived): runtime and saved copy once it is whole, and tell the UI. */
+  private settled(id: string, entry: Entry, save: boolean): void {
+    const tracks = entry.list!;
+    if (!tracks.some(isPending)) {
+      this.recordRuntime(id, entry.snapshotId, tracks);
+      if (save) this.persist(id, entry.snapshotId, tracks);
     }
-    return { p, tracks: await entry.tracks };
+    if (this.all().find(x => x.id === id)?.trackCount !== tracks.length) {
+      this.all.update(l => l.map(x => (x.id === id ? { ...x, trackCount: tracks.length } : x)));
+    }
+    this.publish(id);
+  }
+
+  override async want(id: string, entries: Track[], urgent = true): Promise<void> {
+    const entry = this.details.get(id);
+    const list = entry?.list;
+    if (!entry || !list) return;
+    const at = new Map(list.map((t, i) => [t, i]));
+    const pages = new Set<number>();
+    for (const t of entries) {
+      const i = isPending(t) ? at.get(t) : undefined;
+      if (i !== undefined) pages.add(Math.floor(i / ITEMS_PAGE));
+    }
+    const numbers = [...pages];
+    if (!urgent && numbers.length > WORKER_MIN_PAGES && typeof Worker !== 'undefined') {
+      return this.bulkPages(id, entry, numbers);
+    }
+    // Rows on screen whose page the bulk worker hasn't got to yet: it fetches them next.
+    const bulk = entry.bulk;
+    const inBulk = bulk ? numbers.filter(n => bulk.left.has(n)) : [];
+    if (bulk && inBulk.length) {
+      bulk.worker.postMessage({ type: 'priority', offsets: inBulk.map(n => n * ITEMS_PAGE) } satisfies PagesWorkerMessage);
+    }
+    await Promise.all(numbers.map(n => this.fetchPage(id, entry, n, urgent)));
+  }
+
+  /**
+   * Fetch many pages of a playlist in a worker (requests and parsing off the main thread; see
+   * workers/pages.worker), filling them in as they arrive. Pages already on their way aren't
+   * asked for again. Resolves once all are in; rejects if the worker failed.
+   */
+  private async bulkPages(id: string, entry: Entry, numbers: number[]): Promise<void> {
+    entry.pages ??= new Map();
+    const pages = entry.pages;
+    const already = numbers.filter(n => pages.has(n)).map(n => pages.get(n)!);
+    const todo = numbers.filter(n => !pages.has(n));
+    if (!todo.length) return void await Promise.all(already);
+    let token = SpotifyAuth.accessToken();
+    if (!token) {
+      await SpotifyAuth.refresh();
+      token = SpotifyAuth.accessToken();
+    }
+    if (!token) throw new Error('Not signed in to Spotify');
+    const waiting = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
+    for (const n of todo) {
+      const job = new Promise<void>((resolve, reject) => waiting.set(n, { resolve, reject }));
+      pages.set(n, job);
+      job.catch(() => { if (pages.get(n) === job) pages.delete(n); }); // asked again, it tries again
+    }
+    this.countPages(id, todo.length, 0);
+    const worker = new Worker(new URL('../workers/pages.worker', import.meta.url), { type: 'module' });
+    const bulk = { worker, left: new Set(todo) };
+    entry.bulk = bulk;
+    const finish = (err?: Error) => {
+      worker.terminate();
+      if (entry.bulk === bulk) entry.bulk = undefined;
+      this.countPages(id, 0, waiting.size);
+      for (const w of waiting.values()) {
+        if (err) w.reject(err); else w.resolve();
+      }
+      waiting.clear();
+    };
+    worker.onmessage = ({ data }: MessageEvent<PagesReply>) => {
+      switch (data.type) {
+        case 'page': {
+          const n = data.offset / ITEMS_PAGE;
+          bulk.left.delete(n);
+          // A newer copy replaced this one meanwhile: it asks for itself; stop fetching for this one.
+          if (this.details.get(id) !== entry) return finish();
+          this.fillPage(id, entry, data.offset, data.tracks);
+          this.countPages(id, 0, 1);
+          waiting.get(n)?.resolve();
+          waiting.delete(n);
+          break;
+        }
+        case 'done':
+          finish();
+          break;
+        case 'unauthorized':
+          void SpotifyAuth.refresh(); // asked again, the next worker has the new token
+          finish(new Error('The Spotify sign-in expired; trying again'));
+          break;
+        case 'error':
+          finish(new Error(data.message));
+          break;
+      }
+    };
+    worker.onerror = e => finish(new Error(e.message || 'The page loader failed'));
+    worker.postMessage({ type: 'start', token, id, offsets: todo.map(n => n * ITEMS_PAGE) } satisfies PagesWorkerMessage);
+    await Promise.all([...already, ...todo.map(n => pages.get(n)!)]);
+  }
+
+  /** Put a fetched page's tracks into a lazily loaded list, where it still has pending entries. */
+  private fillPage(id: string, entry: Entry, offset: number, tracks: Track[]): void {
+    const list = entry.list!;
+    tracks.forEach((t, j) => {
+      if (isPending(list[offset + j])) list[offset + j] = t;
+    });
+    this.settled(id, entry, true);
+  }
+
+  /** Fetch one page of a lazily loaded playlist into its pending entries (once, however often asked). */
+  private fetchPage(id: string, entry: Entry, n: number, urgent: boolean): Promise<void> {
+    entry.pages ??= new Map();
+    const known = entry.pages.get(n);
+    if (known) return known;
+    this.countPages(id, 1, 0);
+    const offset = n * ITEMS_PAGE;
+    const job = this.pageLimiter.run(async () => {
+      // A newer copy replaced this one meanwhile (an edit, a change merged in): it asks for itself.
+      if (this.details.get(id) !== entry) return;
+      const page = await this.loader.run(() => this.get<Page<ApiPlaylistItem>>(playlistItemsUrl(id, offset)), rateLimitOf);
+      if (this.details.get(id) !== entry) return;
+      this.fillPage(id, entry, offset, toTracks({ ...page, offset }));
+    }, urgent).finally(() => this.countPages(id, 0, 1));
+    entry.pages.set(n, job);
+    job.catch(() => entry.pages?.delete(n)); // asked again, it tries again
+    return job;
+  }
+
+  /** Keep loadProgress up to date: `asked` more page requests, `done` more finished. */
+  private countPages(id: string, asked: number, done: number): void {
+    const c = this.pageCounts.get(id) ?? { asked: 0, done: 0 };
+    c.asked += asked;
+    c.done += done;
+    const next = new Map(this.loadProgress());
+    if (c.done >= c.asked) {
+      this.pageCounts.delete(id);
+      next.delete(id);
+    } else {
+      this.pageCounts.set(id, c);
+      next.set(id, c.done / c.asked);
+    }
+    this.loadProgress.set(next);
   }
 
   /**
    * Fetch just the playlist's current snapshot_id (plus the cheap header fields). If it differs from
-   * the one we hold, adopt it so getPlaylist() reloads the tracks, and refresh the list entry and
-   * the persisted playlist list to match.
+   * the one we hold, merge the change into our copy (see below) and adopt it, and refresh the list
+   * entry and the persisted playlist list to match.
    */
-  override async refreshIfChanged(id: string): Promise<boolean> {
+  override refreshIfChanged(id: string, focus: Focus = { onScreen: [] }): Promise<boolean> {
+    // One check per playlist at a time (opening it and the regular check can coincide).
+    let check = this.checking.get(id);
+    if (!check) {
+      check = this.checkForChange(id, focus).finally(() => this.checking.delete(id));
+      this.checking.set(id, check);
+    }
+    return check;
+  }
+
+  private readonly checking = new Map<string, Promise<boolean>>();
+
+  private async checkForChange(id: string, focus: Focus): Promise<boolean> {
     const known = this.snapshots.get(id);
     if (known === undefined) return false;
     const fields = 'snapshot_id,name,images,owner(id,display_name)';
@@ -336,9 +565,20 @@ export class SpotifyLibrary extends MusicLibrary {
     if (this.snapshots.get(id) !== known || r.snapshot_id === known) return false;
     // Spotify hasn't caught up with our own edit yet: what we hold is newer.
     if (this.isSuperseded(id, r.snapshot_id)) return false;
+    // Refetch only the pages that matter now and make the new copy from them; the rest go back to
+    // pending, to load again when shown or otherwise needed. Until then the old copy stays in use.
+    const held = this.details.get(id);
+    const oldList = held?.list ?? (held ? undefined : await this.storedCopy(id, known));
+    const merged = oldList && await this.refetch(id, oldList, focus).catch(err => {
+      console.warn('Could not refetch the changed playlist; reloading it as it is shown', err);
+      return undefined;
+    });
+    // Our own edit moved the snapshot on meanwhile: that copy is newer (the next check gets the rest).
+    if (this.snapshots.get(id) !== known) return false;
     this.snapshots.set(id, r.snapshot_id);
-    this.details.delete(id);
     this.runtimes.update(m => { const n = new Map(m); n.delete(id); return n; });
+    if (merged) this.hold(id, r.snapshot_id, Promise.resolve({ tracks: merged, save: true }));
+    else this.details.delete(id);
     const old = this.all().find(p => p.id === id);
     if (old) {
       const playlist: Playlist = {
@@ -353,6 +593,66 @@ export class SpotifyLibrary extends MusicLibrary {
         .catch(err => console.warn('Playlist cache write failed', err));
     }
     return true;
+  }
+
+  /** The saved copy of a playlist's tracks for a given snapshot, if there is one. */
+  private async storedCopy(id: string, snapshotId: string): Promise<Track[] | undefined> {
+    return (await (await this.store)?.get(id, snapshotId).catch(() => null)) ?? undefined;
+  }
+
+  /**
+   * A changed playlist, refetched as far as it matters (eventual consistency: the rest loads when
+   * shown or needed):
+   *  - a short playlist (SMALL_PLAYLIST_PAGES or fewer): every page;
+   *  - otherwise the pages holding the `focus` entries (the rows on screen and the playing track),
+   *    or the first page if none are known. If the playing track isn't on its old page any more,
+   *    it is hunted for (see below).
+   * Entries we held keep their objects (see util/reconcile). Rejects if a page couldn't be fetched.
+   */
+  private async refetch(id: string, oldList: Track[], focus: Focus): Promise<Track[]> {
+    const at = new Map(oldList.map((t, i) => [t, i]));
+    const pageOf = (t: Track) => { const i = at.get(t); return i === undefined ? undefined : Math.floor(i / ITEMS_PAGE); };
+    const oldPages = Math.ceil(oldList.length / ITEMS_PAGE);
+    const everything = oldPages <= SMALL_PLAYLIST_PAGES;
+    const playing = focus.playing;
+    const entries = [...(playing ? [playing] : []), ...focus.onScreen];
+    const wanted = everything ? [] : entries.map(pageOf).filter((n): n is number => n !== undefined);
+    const pages = new Map<number, Track[]>();
+    let total = 0;
+    const fetchPages = (numbers: number[]) => {
+      const todo = [...new Set(numbers)].filter(n => n >= 0 && !pages.has(n));
+      this.countPages(id, todo.length, 0);
+      return Promise.all(todo.map(n => this.pageLimiter.run(async () => {
+        try {
+          const page = await this.loader.run(() => this.get<Page<ApiPlaylistItem>>(playlistItemsUrl(id, n * ITEMS_PAGE)), rateLimitOf);
+          total = page.total ?? total;
+          pages.set(n, toTracks({ ...page, offset: n * ITEMS_PAGE }));
+        } finally {
+          this.countPages(id, 0, 1);
+        }
+      }, true)));
+    };
+    await fetchPages(wanted.length ? wanted : [0]);
+    if (everything) {
+      await fetchPages(Array.from({ length: Math.ceil(total / ITEMS_PAGE) }, (_, n) => n));
+    } else {
+      // Spotify can't say where a track is, only what is on a page: hunt for the playing track
+      // outwards from where it was (next page, previous, two on, two back, ...), keeping every
+      // page read on the way. Edits elsewhere usually shift it a little, if at all.
+      const page = playing && !isPending(playing) ? pageOf(playing) : undefined;
+      const found = () => [...pages.values()].some(p => p.some(t => t.id === playing!.id));
+      for (let d = 1; page !== undefined && d <= MAX_HUNT_PAGES && !found(); d++) {
+        const next = page + d, prev = page - d;
+        if (next * ITEMS_PAGE >= total && prev < 0) break; // walked off both ends
+        if (next * ITEMS_PAGE < total) await fetchPages([next]);
+        if (!found() && prev >= 0) await fetchPages([prev]);
+      }
+    }
+    const fresh: Track[] = Array.from({ length: total }, pendingTrack);
+    for (const [n, tracks] of pages) {
+      tracks.forEach((t, j) => { if (n * ITEMS_PAGE + j < total) fresh[n * ITEMS_PAGE + j] = t; });
+    }
+    return reconcile(oldList, fresh);
   }
 
   override async loadCachedFeatures(ids: string[]): Promise<void> {
@@ -401,9 +701,14 @@ export class SpotifyLibrary extends MusicLibrary {
     return this.allTracks(id);
   }
 
+  override async loadedTracks(id: string): Promise<Track[] | null> {
+    const tracks = await this.knownTracks(id);
+    return tracks.some(isPending) ? null : tracks;
+  }
+
   async reorderTracks(playlistId: string, moves: Move[], progress?: (p: ReorderProgress) => void): Promise<void> {
     if (!moves.length) return;
-    this.paceMs = PACE_MS;
+    this.pacer.reset();
     const tracks = [...(await this.allTracks(playlistId))];
     let snapshot = this.snapshots.get(playlistId);
     const total = moves.length;
@@ -426,12 +731,16 @@ export class SpotifyLibrary extends MusicLibrary {
     }
   }
 
+  /** Found among the tracks fetched so far; only if it isn't there, the rest are fetched to be sure. */
   async trackPosition(playlistId: string, trackId: string): Promise<number> {
+    const known = await this.knownTracks(playlistId);
+    const i = known.findIndex(t => t.id === trackId);
+    if (i >= 0 || !known.some(isPending)) return i;
     return (await this.allTracks(playlistId)).findIndex(t => t.id === trackId);
   }
 
   async appendTrack(playlistId: string, track: Track): Promise<number> {
-    const position = (await this.allTracks(playlistId)).length;
+    const position = (await this.knownTracks(playlistId)).length;
     const added = { ...track, addedAt: new Date().toISOString() };
     const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
       method: 'POST',
@@ -442,7 +751,7 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   async insertTrack(playlistId: string, track: Track, position: number): Promise<void> {
-    const tracks = await this.allTracks(playlistId);
+    const tracks = await this.knownTracks(playlistId);
     const at = Math.max(0, Math.min(position, tracks.length));
     const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
       method: 'POST',
@@ -458,7 +767,8 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   async removeTrack(playlistId: string, track: Track, position: number): Promise<'removed' | 'hidden'> {
-    const tracks = await this.allTracks(playlistId);
+    let tracks = await this.knownTracks(playlistId);
+    if (tracks[position]?.id !== track.id && !tracks.some(t => t.id === track.id)) tracks = await this.allTracks(playlistId);
     // The occurrence we expect; failing that, the last one (a track we appended sits at the end).
     const at = tracks[position]?.id === track.id ? position : tracks.map(t => t.id).lastIndexOf(track.id);
     if (at < 0) return 'removed';
@@ -498,24 +808,18 @@ export class SpotifyLibrary extends MusicLibrary {
     const entry = this.details.get(id);
     let next: Promise<Track[]>;
     if (entry) {
-      next = entry.tracks.then(change);
+      // The current list, as fetched so far (pages fill it in place).
+      next = entry.tracks.then(() => change(entry.list ?? []));
     } else {
       // Not in memory; patch the persisted copy if there is one (still no network).
       const stored = await this.fromStore(id).catch(() => null);
       if (!stored) return;
       next = Promise.resolve(change(stored));
     }
-    const updated = { snapshotId, tracks: next };
-    this.details.set(id, updated);
+    const updated = this.hold(id, snapshotId, next.then(tracks => ({ tracks, save: true })));
     this.supersede(id, this.snapshots.get(id), snapshotId);
     this.snapshots.set(id, snapshotId);
-    next.then(t => {
-      this.recordRuntime(id, snapshotId, t);
-      this.persist(id, snapshotId, t);
-      this.all.update(l => l.map(p => (p.id === id ? { ...p, trackCount: t.length } : p)));
-    }, () => {});
-    next.catch(() => { if (this.details.get(id) === updated) this.details.delete(id); });
-    await next;
+    await updated.tracks;
   }
 
   private async fromStore(id: string): Promise<Track[] | null> {
@@ -531,15 +835,22 @@ export class SpotifyLibrary extends MusicLibrary {
       .catch(() => {});
   }
 
-  /** Persistent store first, then the network (saving the result). */
-  private async loadTracks(id: string, snapshotId: string): Promise<Track[]> {
+  /**
+   * The persistent store's copy if it has one; else a list as long as the playlist, all pending:
+   * pages are fetched only as they are wanted (rows on screen, see want()), never all of them
+   * up front. `count` is the playlist's length as the playlist list gave it; when that is unknown
+   * (or zero), the first page is fetched to learn it.
+   */
+  private async loadTracks(id: string, _snapshotId: string, count: number): Promise<{ tracks: Track[]; save: boolean }> {
     const stored = await this.fromStore(id).catch(() => null);
-    if (stored) return stored;
+    if (stored) return { tracks: stored, save: false };
     this.trackWorker?.postMessage({ type: 'skip', id } satisfies TracksWorkerMessage);
-    this.trackJobDone(id); // the worker drops it; loaded here instead
-    const tracks = await this.fetchTracks(id);
-    this.persist(id, snapshotId, tracks);
-    return tracks;
+    this.trackJobDone(id); // the worker drops it; it loads here, as wanted
+    if (count > 0) return { tracks: Array.from({ length: count }, pendingTrack), save: true };
+    const page = await this.loader.run(() => this.get<Page<ApiPlaylistItem>>(playlistItemsUrl(id)), rateLimitOf);
+    const tracks = toTracks({ ...page, offset: 0 });
+    while (tracks.length < (page.total ?? 0)) tracks.push(pendingTrack());
+    return { tracks, save: true };
   }
 
   /** Read runtimes of persisted playlists, so they show without any fetch. */
@@ -548,16 +859,6 @@ export class SpotifyLibrary extends MusicLibrary {
     // Legacy-format entries are left out so the worker refetches them.
     this.persisted = new Map(metas.filter(isCurrent).map(m => [m.id, m.snapshotId]));
     for (const m of metas) this.recordSeconds(m.id, m.snapshotId, m.sec, m.modified ?? '');
-  }
-
-  private async fetchTracks(id: string): Promise<Track[]> {
-    const tracks: Track[] = [];
-    for (let url: string | null = playlistItemsUrl(id); url; ) {
-      const page: Page<ApiPlaylistItem> = await this.get(url);
-      tracks.push(...toTracks(page));
-      url = page.next;
-    }
-    return tracks;
   }
 
   /** Publish a fresh playlist list and remember the snapshot ids that decide cache validity. */
@@ -595,9 +896,13 @@ export class SpotifyLibrary extends MusicLibrary {
     const token = SpotifyAuth.accessToken();
     if (!token) return;
     const fav = new Map(this.favouriteIds().map((id, i) => [id, i]));
+    // Long playlists are left out: they load page by page as they are viewed (see loadTracks), and
+    // fetching thousands of tracks nobody is looking at costs requests and memory for a runtime.
+    const counts = new Map(this.all().map(p => [p.id, p.trackCount ?? 0]));
     const jobs = [...this.snapshots]
       .filter(([id, snapshotId]) =>
-        this.details.get(id)?.snapshotId !== snapshotId && this.persisted.get(id) !== snapshotId)
+        this.details.get(id)?.snapshotId !== snapshotId && this.persisted.get(id) !== snapshotId
+        && (counts.get(id) ?? 0) <= BACKGROUND_MAX_TRACKS)
       .map(([id, snapshotId], i) => ({ id, snapshotId, rank: fav.get(id) ?? fav.size + i }))
       .sort((a, b) => a.rank - b.rank)
       .map(({ id, snapshotId }) => ({ id, snapshotId }));
@@ -628,7 +933,7 @@ export class SpotifyLibrary extends MusicLibrary {
             if (!tracks) {
               this.persisted.set(id, snapshotId); // read back from IndexedDB when opened
             } else if (this.details.get(id)?.snapshotId !== snapshotId) {
-              this.details.set(id, { snapshotId, tracks: Promise.resolve(tracks) });
+              this.hold(id, snapshotId, Promise.resolve({ tracks, save: false }));
             }
             break;
           }
@@ -733,29 +1038,24 @@ export class SpotifyLibrary extends MusicLibrary {
     });
   }
 
-  private lastPaced = 0;
-  private paceMs = PACE_MS;
+  private readonly pacer = new Pacer({
+    gapMs: PACE_MS, slowGapMs: PACE_SLOW_MS, maxWaitSec: MAX_RATE_LIMIT_WAIT_SEC, maxRetries: MAX_RATE_LIMIT_RETRIES,
+  });
+  /**
+   * For pages of playlist items: no gap (the page limiter keeps a few at a time), but patient with
+   * rate limits, and slower for the rest of the session once rate-limited.
+   */
+  private readonly loader = new Pacer({
+    gapMs: 0, slowGapMs: PACE_MS, maxWaitSec: MAX_RATE_LIMIT_WAIT_SEC, maxRetries: MAX_RATE_LIMIT_RETRIES,
+  });
 
   /**
    * get(), paced for long runs (see PACE_MS) and patient with rate limits: on a 429 it waits as
    * long as Spotify asks (or backs off 1, 2, 4, ... s when that can't be read) and tries again.
-   * `waiting` hears each wait, in seconds.
+   * `waiting` hears each wait, in seconds. See util/pacer.
    */
-  private async paced<T>(url: string, init: { method?: string; body?: unknown } = {}, waiting?: (sec: number) => void): Promise<T> {
-    for (let limited = 0; ; limited++) {
-      const gap = this.lastPaced + this.paceMs - Date.now();
-      if (gap > 0) await sleep(gap);
-      this.lastPaced = Date.now();
-      try {
-        return await this.get<T>(url, init);
-      } catch (err) {
-        if (!(err instanceof SpotifyApiError) || err.status !== 429 || limited >= MAX_RATE_LIMIT_RETRIES) throw err;
-        this.paceMs = PACE_SLOW_MS;
-        const sec = Math.min(MAX_RATE_LIMIT_WAIT_SEC, err.retryAfterSec ?? 2 ** limited * (1 + 0.25 * Math.random()));
-        waiting?.(Math.ceil(sec));
-        await sleep(sec * 1000);
-      }
-    }
+  private paced<T>(url: string, init: { method?: string; body?: unknown } = {}, waiting?: (sec: number) => void): Promise<T> {
+    return this.pacer.run(() => this.get<T>(url, init), rateLimitOf, waiting);
   }
 
   private async get<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {

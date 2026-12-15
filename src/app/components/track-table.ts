@@ -2,18 +2,26 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Component, ElementRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
-import { Track } from '../models/track';
+import { Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
+import { isPending, Track } from '../models/track';
 import { MusicLibrary } from '../services/music-library';
 import { PlaybackState } from '../services/playback-state';
 import { formatClock, formatDate } from '../util/format';
 import { SortKey, sortTracks } from '../util/sort';
 import { OPTIONAL_COLUMNS, OptionalColumn, TableColumns } from '../services/table-columns';
 import { Cover } from './cover';
-import { InView } from './in-view';
+import { Toasts } from '../services/toasts';
 
 /** Height of a track row in pixels (kept in step with the stylesheet below). */
 const ROW_HEIGHT = 47;
+/** Top padding of the list body (px), kept in step with the stylesheet. */
+const BODY_PAD = 8;
+/**
+ * Only the rows on screen exist (a playlist can have thousands): plus this many either side,
+ * so a scroll doesn't show blank space before they are made. Tracks still to load are asked for
+ * over the same span, so a short scroll finds them already there.
+ */
+const OVERSCAN = 15;
 /** A track that starts playing is scrolled to this row on screen (0-based: the 4th). */
 const PLAYING_ROW = 3;
 /**
@@ -30,7 +38,7 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
     '(document:click)': 'closeOnOutside($event)',
     '(document:keydown.escape)': 'menuOpen.set(false)',
   },
-  imports: [Cover, InView],
+  imports: [Cover],
   template: `
     <div class="row head">
       <span class="num">#</span>
@@ -73,9 +81,20 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
       </span>
     </div>
     <div class="body" #body (wheel)="userScrolled = true" (touchmove)="userScrolled = true"
-      (pointerdown)="$event.target === $event.currentTarget && (userScrolled = true)">
+      (pointerdown)="$event.target === $event.currentTarget && (userScrolled = true)" (scroll)="scrolled()">
       @if (waiting()) { <p class="waiting" role="status">Sorting…</p> }
-      @for (t of waiting() ? [] : sorted(); track $index; let i = $index) {
+      <div class="rows" [style.height.px]="waiting() ? 0 : sorted().length * rowHeight">
+      <div class="window" [style.transform]="'translateY(' + range().first * rowHeight + 'px)'">
+      @for (t of waiting() ? [] : rows(); track t; let j = $index) {
+        @let i = range().first + j;
+        @if (pending(t)) {
+          <div class="row pending" aria-busy="true">
+            <span class="num">{{ i + 1 }}</span>
+            <span class="title"><span class="ph-cover"></span><span class="tt"><i class="ph"></i><i class="ph short"></i></span></span>
+            @for (c of placeholderCols(); track $index) { <span><i class="ph short"></i></span> }
+            <span></span>
+          </div>
+        } @else {
         @let f = library.features().get(t.id);
         @let bpm = f?.bpm ?? t.bpm;
         @let key = f?.key ?? t.key;
@@ -83,8 +102,7 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
         @let valence = f?.valence ?? t.valence;
         <div class="row" [class.playing]="isPlayingRow(t)" [class.hidden]="state.hiddenIds().has(t.id)"
           [attr.title]="state.hiddenIds().has(t.id) ? 'Hidden: moved out of a playlist you can’t edit' : null"
-          (click)="state.playClicked(t, sorted())"
-          appInView (inViewChange)="seen(i, $event)">
+          (click)="state.playClicked(t, sorted())">
           <span class="num">
             @if (isPlayingRow(t)) { <span class="note">♪</span> } @else { {{ i + 1 }} }
           </span>
@@ -105,7 +123,10 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
           <span class="dur">{{ clock(t.durationSec) }}</span>
           <span></span>
         </div>
+        }
       }
+      </div>
+      </div>
     </div>
   `,
   styles: `
@@ -132,6 +153,13 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
     .head { font-size: 12px; color: var(--muted); height: 36px; border-bottom: 1px solid var(--line);
       margin: 0 8px; padding: 0 8px; }
     .body { overflow-y: auto; flex: 1; padding: 8px; }
+    .rows { position: relative; }
+    .window { will-change: transform; }
+    /* A track not loaded yet: grey bars where its details will be. */
+    .row.pending .ph { display: block; height: 9px; width: 60%; border-radius: 4px; background: var(--line); }
+    .row.pending .ph.short { width: 35%; margin-top: 6px; }
+    .row.pending span > .ph.short { margin-top: 0; }
+    .row.pending .ph-cover { width: 36px; height: 36px; border-radius: 4px; background: var(--line); flex: none; }
     .body .row { height: 47px; cursor: default; }
     .waiting { margin: 8px 16px; font-size: 13px; color: var(--muted); }
     .body .row:hover { background: var(--hover); }
@@ -166,16 +194,38 @@ export class TrackTable {
   protected readonly cols = this.columns.shown;
   protected readonly optional = OPTIONAL_COLUMNS;
   protected readonly menuOpen = signal(false);
-  /** The sort in effect (one on a hidden column counts as none); shared with the play queue. */
-  private readonly sort = this.state.effectiveSort;
+  /** The sort in effect for this playlist (see PlaybackState.sortFor); shared with the play queue. */
+  private readonly sort = computed(() => this.state.sortFor(this.state.selectedId()));
   /** Set when the sort changes: the list then goes to the playing track, or to the top. */
   private readonly resorted = signal(false);
 
-  /** Indexes of the rows currently on screen (rows are reused as the track list changes). */
-  private readonly onScreen = new Set<number>();
+  protected readonly rowHeight = ROW_HEIGHT;
+  protected readonly pending = isPending;
+  /** Where the list is scrolled to and how tall it is on screen (px): which rows exist follows. */
+  private readonly scrollTop = signal(0);
+  private readonly viewHeight = signal(800);
+  /** The rows on screen, plus OVERSCAN either side: indexes into `sorted`, last one excluded. */
+  protected readonly range = computed(() => {
+    const n = this.sorted().length;
+    const top = Math.max(0, this.scrollTop() - BODY_PAD);
+    const first = Math.max(0, Math.floor(top / ROW_HEIGHT) - OVERSCAN);
+    const last = Math.min(n, Math.ceil((top + this.viewHeight()) / ROW_HEIGHT) + OVERSCAN);
+    return { first, last: Math.max(first, last) };
+  });
+  protected readonly rows = computed(() => {
+    const { first, last } = this.range();
+    return this.sorted().slice(first, last);
+  });
+  /** One grey cell per optional column shown, for rows not loaded yet. */
+  protected readonly placeholderCols = computed(() => {
+    const c = this.cols();
+    return [c.album, c.added, c.bpm, c.key, c.mood, true].filter(Boolean);
+  });
   private reportTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly body = viewChild.required<ElementRef<HTMLElement>>('body');
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly toasts = inject(Toasts);
   /** Waiting for the values a feature sort needs before showing the list. */
   protected readonly waiting = signal(false);
   private waitSeq = 0;
@@ -184,16 +234,59 @@ export class TrackTable {
 
   /** The tracks in displayed order: the playlist's own order, or sorted by a column. */
   protected readonly sorted = computed(() => sortTracks(this.tracks(), this.sort(), this.state.sortValues()));
+  /** The playlist whose saved scroll position has been put back (see the effect below). */
+  private restoredFor: string | null = null;
   /** This list is the one playing (so the playing row is the exact entry, not any copy of the track). */
   private readonly playingFromHere = computed(() =>
     !!this.state.selectedId() && this.state.selectedId() === this.state.playingFromId());
 
   constructor() {
-    // A new track list or sort needs its features asked for even before any row reports visibility.
+    // The list's height on screen decides how many rows exist.
+    afterNextRender(() => {
+      const el = this.body().nativeElement;
+      const measure = () => this.viewHeight.set(el.clientHeight || 800);
+      measure();
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(measure);
+        ro.observe(el);
+        this.destroyRef.onDestroy(() => ro.disconnect());
+      }
+    });
+    // A new track list, sort or scroll position: ask for the features of the rows on screen, and
+    // for the tracks of rows not loaded yet.
     effect(() => {
       this.tracks();
       this.sort();
+      this.range();
       this.scheduleReport();
+    });
+    effect(() => {
+      const id = this.state.selectedId();
+      const rows = this.rows();
+      // Rows actually on screen (without the overscan): a change check refetches their pages.
+      const { first } = this.range();
+      const top = Math.floor(Math.max(0, this.scrollTop() - BODY_PAD) / ROW_HEIGHT) - first;
+      this.state.onScreen = rows.slice(Math.max(0, top), Math.max(0, top) + Math.ceil(this.viewHeight() / ROW_HEIGHT));
+      const wanted = rows.filter(isPending);
+      if (!id || !wanted.length) return;
+      untracked(() => this.library.want(id, wanted).catch(err => {
+        console.warn('Could not load tracks', err);
+        this.toasts.show(`Couldn't load these tracks: ${err instanceof Error ? err.message : String(err)}`, 'tracks', 8000);
+      }));
+    });
+    // Coming back to a playlist: the list returns to where it was (the playing track is then left
+    // where it is, rather than scrolled to).
+    effect(() => {
+      const id = this.state.selectedId();
+      const n = this.sorted().length;
+      if (!id || id === this.restoredFor || !n || this.waiting()) return;
+      this.restoredFor = id;
+      const top = this.state.scrollTops.get(id);
+      if (top === undefined) return;
+      untracked(() => {
+        this.scrollTo(top, 'auto');
+        this.userScrolled = true;
+      });
     });
     // The player follows what is displayed (see PlaybackState.setDisplayed).
     effect(() => this.state.setDisplayed(this.state.selected()?.id ?? null, this.sorted()));
@@ -221,13 +314,20 @@ export class TrackTable {
         this.library.loadCachedFeatures(tracks.map(t => t.id)).then(done, done);
       });
     });
-    // A new sort (a column heading clicked): go to the playing track if it plays from this list,
-    // else to the top of the newly sorted list (see the next effect).
+    // A new sort (a column heading clicked), or a sorted playlist that changed on Spotify: go to
+    // the playing track if it plays from this list and has loaded, else to the top of the list,
+    // which fills in as pages arrive, until the playing track turns up (see the next effect).
     let lastSort: string | undefined;
     effect(() => {
       const key = JSON.stringify(this.sort());
       if (lastSort !== undefined && key !== lastSort) untracked(() => this.resorted.set(true));
       lastSort = key;
+    });
+    let lastChange = this.state.sortedChanged();
+    effect(() => {
+      const change = this.state.sortedChanged();
+      if (change !== lastChange) untracked(() => this.resorted.set(true));
+      lastChange = change;
     });
     // The playing track is kept at the 4th row on screen (the browser stops at the list's ends): when
     // it starts, when its playlist shows up (as after a refresh), and when the order changes under it
@@ -243,7 +343,10 @@ export class TrackTable {
       const i = !entry ? -1 : here ? list.indexOf(entry) : list.findIndex(t => t.id === entry.id);
       if (resorted) {
         untracked(() => this.resorted.set(false));
-        if (!here || i < 0) return this.scrollTo(0, 'auto');
+        if (!here || i < 0) {
+          pinned = undefined; // so the playing track is scrolled to when it turns up
+          return this.scrollTo(0, 'auto');
+        }
       }
       if (!entry || i < 0) return;
       const sameTrack = pinned?.entry.id === entry.id;
@@ -260,7 +363,17 @@ export class TrackTable {
   /** Scroll the list once it has rendered; counts as Setlist's own scroll, not the user's. */
   private scrollTo(top: number, behavior: ScrollBehavior): void {
     this.userScrolled = false;
+    this.scrollTop.set(top); // make those rows (and ask for them) without waiting for the scroll event
     afterNextRender(() => this.body().nativeElement.scrollTo({ top, behavior }), { injector: this.injector });
+  }
+
+  /** The list scrolled: follow it with the rows, and remember the place for coming back. */
+  protected scrolled(): void {
+    const top = this.body().nativeElement.scrollTop;
+    this.scrollTop.set(top);
+    const id = this.state.selectedId();
+    // Not while a playlist is still being put back (its list may be empty, or not yet scrolled).
+    if (id && id === this.restoredFor && this.sorted().length) this.state.scrollTops.set(id, top);
   }
 
   /** The row of the playing track: in the list it plays from, that exact entry; elsewhere, any copy. */
@@ -278,18 +391,13 @@ export class TrackTable {
     return s?.key !== key ? 'none' : s.dir === 'asc' ? 'ascending' : 'descending';
   }
 
-  protected seen(index: number, visible: boolean): void {
-    if (visible) this.onScreen.add(index); else this.onScreen.delete(index);
-    this.scheduleReport();
-  }
-
   /** Once scrolling settles, ask for the on-screen rows' features first, then the whole list's. */
   private scheduleReport(): void {
     clearTimeout(this.reportTimer);
     this.reportTimer = setTimeout(() => {
       // Displayed order: the visible rows are the ones at these indexes of the (possibly sorted) list.
       const shown = untracked(this.sorted);
-      const visible = [...this.onScreen].filter(i => i < shown.length).sort((a, b) => a - b).map(i => shown[i].id);
+      const visible = untracked(this.rows).map(t => t.id);
       this.library.wantFeatures(visible, shown.map(t => t.id));
     }, 120);
   }

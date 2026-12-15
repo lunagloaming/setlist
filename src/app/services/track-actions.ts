@@ -9,6 +9,7 @@ import { Emotionify } from './emotionify';
 import { MusicLibrary } from './music-library';
 import { PlaybackState } from './playback-state';
 import { Toasts } from './toasts';
+import { LargePlaylists } from './large-playlists';
 
 /** One copy, move or delete, with what is needed to reverse it exactly. */
 interface Action {
@@ -58,6 +59,7 @@ export class TrackActions {
   private readonly state = inject(PlaybackState);
   private readonly toasts = inject(Toasts);
   private readonly emotionify = inject(Emotionify);
+  private readonly large = inject(LargePlaylists);
   private readonly undoStack: Action[] = loadUndo();
   private chain: Promise<void> = Promise.resolve();
 
@@ -123,13 +125,24 @@ export class TrackActions {
     }
     if (sourceId === target.id) return void this.toasts.show(`Already in ${targetName}`, 'edit');
 
-    const alreadyThere = (await this.library.trackPosition(target.id, track.id)) >= 0;
+    // A large favourite is checked for the track only if it is loaded whole already (no network);
+    // otherwise the track goes in, at the end, and the check follows in the background if the user
+    // insisted (see followUpLarge).
+    const large = this.large.isLarge(target.id);
+    const whole = large ? await this.library.loadedTracks(target.id) : null;
+    const unchecked = large && !whole;
+    const alreadyThere = large
+      ? !!whole?.some(t => t.id === track.id)
+      : (await this.library.trackPosition(target.id, track.id)) >= 0;
     if (copy) {
       if (alreadyThere) return void this.toasts.show(`Already in ${targetName}`, 'edit');
       const targetPos = await this.add(target.id, track);
-      this.pushUndo({ kind: 'copy', track, targetId: target.id, targetPos });
+      const action: Action = { kind: 'copy', track, targetId: target.id, targetPos };
+      this.pushUndo(action);
       await this.refresh(target.id);
-      return void this.toasts.show(`Copied to ${targetName}`, 'edit');
+      this.toasts.show(`Copied to ${targetName}`, 'edit');
+      if (unchecked) this.followUpLarge(target, action, `Copied to ${targetName}`);
+      return;
     }
 
     const source = sourceId!;
@@ -148,12 +161,52 @@ export class TrackActions {
       throw err;
     }
     const hidden = removed === 'hidden';
-    this.pushUndo({ kind: 'move', track, sourceId: source, sourcePos, hidden, targetId: target.id, targetPos });
+    const action: Action = { kind: 'move', track, sourceId: source, sourcePos, hidden, targetId: target.id, targetPos };
+    this.pushUndo(action);
     this.state.movedAway(track, source);
     await this.refresh(source, target.id);
-    this.toasts.show(hidden
-      ? `Copied to ${targetName}; hidden in “${this.name(source)}”`
-      : `Moved to ${targetName}`, 'edit');
+    const done = hidden ? `Copied to ${targetName}; hidden in “${this.name(source)}”` : `Moved to ${targetName}`;
+    this.toasts.show(done, 'edit');
+    if (unchecked && targetPos !== undefined) this.followUpLarge(target, action, done);
+  }
+
+  /**
+   * A track just went in at the end of a large favourite that isn't loaded whole, unchecked. If
+   * the user has insisted on whole-playlist work for it: load it (in a worker) in the background,
+   * then take the new copy out again if the track was there already, or else move it to its place
+   * if the favourite is emotionified (one move). If not, say what was skipped, offering to insist.
+   */
+  private followUpLarge(target: Playlist, action: Action, done: string): void {
+    if (!this.large.allowed(target.id)) {
+      const skipped = this.emotionify.mode(target.id) ? 'for duplicates or put in mood order' : 'for duplicates';
+      this.toasts.show(`${done}, at the end: it's too large to check ${skipped} quickly`, 'edit', 12_000, {
+        label: 'I insist',
+        run: () => { this.large.insist(target.id); this.followUpLarge(target, action, done); },
+      });
+      return;
+    }
+    const name = `“${target.name}”`;
+    void this.library.trackList(target.id).then(
+      // The edit itself runs in turn with the others, on the list as it is by then.
+      () => this.enqueue(async () => {
+        const tracks = await this.library.trackList(target.id);
+        const copies = tracks.flatMap((t, i) => (t.id === action.track.id ? [i] : []));
+        if (copies.length > 1) {
+          // The newest copy is ours (it went in at the end).
+          await this.library.removeTrack(target.id, action.track, copies[copies.length - 1]);
+          action.targetPos = undefined; // nothing of ours left to undo there
+          this.saveUndo();
+          this.toasts.show(`It was already in ${name}, so the extra copy is gone again`, 'edit');
+        } else if (copies.length === 1) {
+          await this.emotionify.placeInOrder(target.id, tracks, copies[0]);
+        }
+        await this.refresh(target.id);
+      }),
+      err => {
+        console.warn('Could not check the large favourite', err);
+        this.toasts.show(`Couldn't load all of ${name} to check it: ${err instanceof Error ? err.message : String(err)}`, 'edit', 8000);
+      },
+    );
   }
 
   /**

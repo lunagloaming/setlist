@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { Playlist } from '../models/playlist';
-import { Track } from '../models/track';
+import { PENDING_PREFIX, Track } from '../models/track';
 import { CachedPlaylist } from './playlist-cache';
 
 export const API = 'https://api.spotify.com/v1';
@@ -43,7 +43,7 @@ export function isPlaceholder(t: { id: string }): boolean {
 
 /** A track Spotify can play, add or give features for (not a local file, not a placeholder). */
 export function isPlayableId(id: string): boolean {
-  return !id.startsWith('local:') && !id.startsWith(PLACEHOLDER_PREFIX);
+  return !id.startsWith('local:') && !id.startsWith(PLACEHOLDER_PREFIX) && !id.startsWith(PENDING_PREFIX);
 }
 
 /** Smallest image that still covers a 40px thumbnail at 2x (images are sorted largest first). */
@@ -123,8 +123,12 @@ export function latestAdded(tracks: Track[]): string {
   return max;
 }
 
-export function playlistItemsUrl(id: string): string {
-  return `${API}/playlists/${encodeURIComponent(id)}/items?limit=100&additional_types=track&market=from_token`;
+/** Most playlist items Spotify returns per request. */
+export const ITEMS_PAGE = 100;
+
+/** A page of a playlist's items (`offset` from its start), with every field Setlist shows. */
+export function playlistItemsUrl(id: string, offset = 0): string {
+  return `${API}/playlists/${encodeURIComponent(id)}/items?limit=${ITEMS_PAGE}&offset=${offset}&additional_types=track&market=from_token`;
 }
 
 /**
@@ -167,6 +171,17 @@ export type TracksWorkerMessage =
 export type TracksReply =
   /** `tracks` is present only when the worker could not persist them (so the main thread must keep them). */
   | { type: 'tracks'; id: string; snapshotId: string; sec: number; modified: string; tracks?: Track[] }
+  | { type: 'done' }
+  | { type: 'unauthorized' }
+  | { type: 'error'; message: string };
+
+/** Messages for the pages worker: fetch these pages of one playlist (offsets), a few at a time. */
+export type PagesWorkerMessage =
+  | { type: 'start'; token: string; id: string; offsets: number[] }
+  /** These offsets are wanted on screen: fetch them next. */
+  | { type: 'priority'; offsets: number[] };
+export type PagesReply =
+  | { type: 'page'; offset: number; tracks: Track[] }
   | { type: 'done' }
   | { type: 'unauthorized' }
   | { type: 'error'; message: string };
@@ -228,3 +243,4 @@ export type FeaturesReply =
   /** Spotify refuses audio features to this app (HTTP 403). */
   | { type: 'unavailable' }
   | { type: 'error'; message: string };
+
