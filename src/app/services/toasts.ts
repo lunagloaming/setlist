@@ -15,6 +15,8 @@ export interface Toast {
   key: string;
   text: string;
   action?: ToastAction;
+  /** 'info': a notice, styled calmly; otherwise a problem (the default). */
+  tone?: 'info';
 }
 
 /** Short messages that dismiss themselves. */
@@ -25,9 +27,9 @@ export class Toasts {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /** Show a message. A message with the same `key` replaces the earlier one instead of stacking. */
-  show(text: string, key = text, ms = 5000, action?: ToastAction): void {
+  show(text: string, key = text, ms = 5000, action?: ToastAction, tone?: 'info'): void {
     this.dismiss(key);
-    this.items.update(l => [...l, { id: this.nextId++, key, text, ...(action && { action }) }]);
+    this.items.update(l => [...l, { id: this.nextId++, key, text, ...(action && { action }), ...(tone && { tone }) }]);
     this.timers.set(key, setTimeout(() => this.dismiss(key), ms));
   }
 

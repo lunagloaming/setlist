@@ -39,7 +39,7 @@ class Unauthorized extends Error {}
 
 async function getPage(url: string, token: string, signal: AbortSignal): Promise<Page<ApiPlaylistItem> | null> {
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal });
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal, cache: 'no-store' });
     if (res.status === 401) throw new Unauthorized();
     if (res.status === 429 && attempt < 5) {
       // Retry-After if readable, else 2, 4, 8, 16, 32 seconds.

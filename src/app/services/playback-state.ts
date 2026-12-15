@@ -18,6 +18,8 @@ const SESSION_KEY = 'setlist.session';
 
 /** How often the open playlist is checked for changes made elsewhere (ms), while the tab is in view. */
 const CHECK_EVERY_MS = 30_000;
+/** The notice that the open playlist changed elsewhere stays at least this long (ms). */
+const CHANGE_NOTICE_MS = 6000;
 /**
  * Set while a sort is loading the whole of a playlist, cleared when that finishes or the page is
  * closed normally. Found at start-up, it means the tab died mid-load (most likely the browser ran
@@ -112,8 +114,8 @@ export class PlaybackState {
    * to the top, and to the playing track once that has loaded.
    */
   readonly sortedChanged = signal(0);
-  /** The open playlist's rows on screen (the table reports them): what a change check refetches. */
-  onScreen: Track[] = [];
+  /** Each playlist's rows last on screen (the table reports them): what a change check refetches. */
+  readonly onScreen = new Map<string, Track[]>();
   /** Where each playlist's list was scrolled to (px), so coming back to one returns to the same rows. */
   readonly scrollTops = new Map<string, number>();
   /**
@@ -352,7 +354,7 @@ export class PlaybackState {
     if (known) this.selected.set({ ...known, tracks: [], durationSec: 0 });
     this.loading.set(true);
     // Meanwhile, check the cached copy is still current; if not, show the reloaded playlist.
-    const changed = this.library.refreshIfChanged(id, this.focusOf(id)).catch(err => {
+    const changed = this.library.refreshIfChanged(id, this.focusOf(id), () => this.noticeChange(id)).catch(err => {
       console.warn('Could not check playlist for changes', err);
       return false;
     });
@@ -377,13 +379,35 @@ export class PlaybackState {
   private checkingChanges = false;
 
   /**
+   * A change made elsewhere is being merged into the open playlist: say so, so rows moving under
+   * the mouse make sense. The notice stays while the playlist's pages are loading, and at least
+   * CHANGE_NOTICE_MS.
+   */
+  private noticeChange(id: string): void {
+    if (this.selectedId() !== id) return;
+    const name = [...this.library.targets(), ...this.library.sources()].find(p => p.id === id)?.name ?? 'This playlist';
+    const started = Date.now();
+    this.toasts.show(`“${name}” was changed on Spotify (another device or a collaborator): updating the list…`,
+      'changed', 10 * 60_000, undefined, 'info');
+    clearInterval(this.changeTimer);
+    this.changeTimer = setInterval(() => {
+      const busy = this.library.loadProgress().has(id) || this.bulkLoads.has(id) || this.library.refreshing?.(id);
+      if ((busy && Date.now() - started < 5 * 60_000) || Date.now() - started < CHANGE_NOTICE_MS) return;
+      clearInterval(this.changeTimer);
+      this.toasts.dismiss('changed');
+    }, 250);
+  }
+
+  private changeTimer: ReturnType<typeof setInterval> | undefined;
+
+  /**
    * What matters in a playlist when it has changed: the playing track if it plays from there, and
    * the rows on screen. Sorted or not: a sorted playlist then loads the rest in the background (see
    * loadAllForSort), its rows updating as pages arrive.
    */
   private focusOf(id: string): Focus {
     const playing = this.queueSource() === id ? this.playingEntry() ?? undefined : undefined;
-    return { playing, onScreen: id === this.selectedId() ? this.onScreen : [] };
+    return { playing, onScreen: this.onScreen.get(id) ?? [] };
   }
 
   /**
@@ -395,7 +419,7 @@ export class PlaybackState {
     if (!id || this.checkingChanges || this.loading() || document.visibilityState !== 'visible') return;
     this.checkingChanges = true;
     try {
-      if (await this.library.refreshIfChanged(id, this.focusOf(id))) {
+      if (await this.library.refreshIfChanged(id, this.focusOf(id), () => this.noticeChange(id))) {
         await this.reload(id);
         if (this.selectedId() === id && this.sortFor(id)) this.sortedChanged.update(n => n + 1);
       }
@@ -418,7 +442,7 @@ export class PlaybackState {
       const sec = this.library.durations().get(p.id);
       const size = `${plural(count, 'track')}${sec ? ` (${formatTotal(sec)})` : ''}`;
       this.toasts.show(`“${p.name}” has ${size}. Sorting it means loading every one, which takes a while `
-        + 'and a lot of the browser’s memory. Sorted tracks show as they arrive.', `bulk:${p.id}`, 10_000);
+        + 'and a lot of the browser’s memory. Sorted tracks show as they arrive.', `bulk:${p.id}`, 10_000, undefined, 'info');
     }
     this.markBulk(p.id, p.name);
     this.library.trackList(p.id).then(() => {}, err => {

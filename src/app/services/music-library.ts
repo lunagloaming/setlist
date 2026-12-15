@@ -70,14 +70,17 @@ export abstract class MusicLibrary {
    * `urgent`: ahead of bulk work. Resolves once they are in (see updated), rejects if that failed.
    */
   async want(_id: string, _entries: Track[], _urgent = true): Promise<void> {}
+  /** A change check (refreshIfChanged) for this playlist is still under way. */
+  refreshing?(_id: string): boolean;
   /**
    * Ask the source whether a playlist changed since its tracks were cached (a quick check, not a
    * full load). Resolves to true if it did; the next getPlaylist() then gives the new version.
    * Only what matters now is refetched: the pages of the `focus` entries (the playing track is
-   * hunted for if it moved off its page). Nothing waits for the rest, sorted or not. The rest becomes pending, to
+   * hunted for if it moved off its page). Nothing waits for the rest, sorted or not. `noticed` is
+   * called as soon as a change is found, before any of that. The rest becomes pending, to
    * load when shown or needed; tracks that stayed keep their objects.
    */
-  async refreshIfChanged(_id: string, _focus: Focus = { onScreen: [] }): Promise<boolean> {
+  async refreshIfChanged(_id: string, _focus: Focus = { onScreen: [] }, _noticed?: () => void): Promise<boolean> {
     return false;
   }
   /**

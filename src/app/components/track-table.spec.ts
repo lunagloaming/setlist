@@ -50,7 +50,10 @@ describe('TrackTable with a long playlist', () => {
     await fixture.whenStable();
     expect(el.querySelectorAll('.body .row.pending').length).toBeGreaterThan(10);
     expect(el.querySelector('.body .row .num')?.textContent?.trim()).toMatch(/^49\d\d$/);
+    // A jump (scrubbing the scroll bar) waits for the list to settle before asking.
     const library = TestBed.inject(MusicLibrary) as WantingLibrary;
+    expect(library.wanted.some(w => w.includes(tracks[5000]))).toBe(false);
+    await new Promise(r => setTimeout(r, 700));
     expect(library.wanted.at(-1)).toContain(tracks[5000]);
   });
 });

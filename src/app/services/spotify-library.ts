@@ -542,11 +542,11 @@ export class SpotifyLibrary extends MusicLibrary {
    * the one we hold, merge the change into our copy (see below) and adopt it, and refresh the list
    * entry and the persisted playlist list to match.
    */
-  override refreshIfChanged(id: string, focus: Focus = { onScreen: [] }): Promise<boolean> {
+  override refreshIfChanged(id: string, focus: Focus = { onScreen: [] }, noticed?: () => void): Promise<boolean> {
     // One check per playlist at a time (opening it and the regular check can coincide).
     let check = this.checking.get(id);
     if (!check) {
-      check = this.checkForChange(id, focus).finally(() => this.checking.delete(id));
+      check = this.checkForChange(id, focus, noticed).finally(() => this.checking.delete(id));
       this.checking.set(id, check);
     }
     return check;
@@ -554,17 +554,24 @@ export class SpotifyLibrary extends MusicLibrary {
 
   private readonly checking = new Map<string, Promise<boolean>>();
 
-  private async checkForChange(id: string, focus: Focus): Promise<boolean> {
+  override refreshing(id: string): boolean {
+    return this.checking.has(id);
+  }
+
+  private async checkForChange(id: string, focus: Focus, noticed?: () => void): Promise<boolean> {
     const known = this.snapshots.get(id);
     if (known === undefined) return false;
     const fields = 'snapshot_id,name,images,owner(id,display_name)';
     const r = await this.get<Pick<ApiPlaylist, 'snapshot_id' | 'name' | 'images' | 'owner'>>(
       `${API}/playlists/${encodeURIComponent(id)}?fields=${encodeURIComponent(fields)}`,
     );
+    console.debug('[setlist] checked playlist for changes', { id, held: known, spotify: r.snapshot_id });
     // A local edit (applyChange) moved the snapshot on while we asked: that one is newer.
     if (this.snapshots.get(id) !== known || r.snapshot_id === known) return false;
     // Spotify hasn't caught up with our own edit yet: what we hold is newer.
     if (this.isSuperseded(id, r.snapshot_id)) return false;
+    console.debug('[setlist] playlist changed on Spotify', { id, from: known, to: r.snapshot_id });
+    noticed?.();
     // Refetch only the pages that matter now and make the new copy from them; the rest go back to
     // pending, to load again when shown or otherwise needed. Until then the old copy stays in use.
     const held = this.details.get(id);
@@ -1074,6 +1081,10 @@ export class SpotifyLibrary extends MusicLibrary {
             ...(init.body !== undefined && { 'Content-Type': 'application/json' }),
           },
           body: init.body === undefined ? undefined : JSON.stringify(init.body),
+          // Playlists change under us (other apps, other devices): never answer from the browser's
+          // HTTP cache, which would keep showing the old snapshot until its copy expired. Audio
+          // features never change, so those may come from it.
+          ...(!url.startsWith(AUDIO_FEATURES_URL) && { cache: 'no-store' as const }),
         })
       : null;
     if (!res || res.status === 401) {

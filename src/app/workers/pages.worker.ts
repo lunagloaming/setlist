@@ -27,7 +27,7 @@ let stopped = false;
 
 async function getPage(url: string): Promise<Page<ApiPlaylistItem>> {
   for (let retry = 0; ; retry++) {
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
     if (res.status === 401) throw new Unauthorized();
     if (res.status === 429 && retry < MAX_RETRIES) {
       await sleep(Math.min(60, retryDelaySec(res, retry, 1)) * 1000);

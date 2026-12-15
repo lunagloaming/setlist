@@ -19,7 +19,7 @@ addEventListener('message', async ({ data }: MessageEvent<WorkerStart>) => {
     const seen = new Set(all.map(f => f.id));
     let url = data.next;
     while (url) {
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${data.token}` } });
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${data.token}` }, cache: 'no-store' });
       if (res.status === 401) return reply({ type: 'unauthorized' });
       if (!res.ok) return reply({ type: 'error', message: `Spotify API ${res.status}` });
       const page: Page<ApiPlaylist> = await res.json();

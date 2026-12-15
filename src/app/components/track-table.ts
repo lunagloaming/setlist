@@ -22,6 +22,13 @@ const BODY_PAD = 8;
  * over the same span, so a short scroll finds them already there.
  */
 const OVERSCAN = 15;
+/**
+ * Rows not loaded yet are asked for once the list has stayed put this long (ms) after a jump of
+ * more than a couple of screens (scrubbing the scroll bar), so the pages flown past aren't
+ * fetched; after a short scroll (the wheel), almost at once (SHORT_SETTLE_MS).
+ */
+const JUMP_SETTLE_MS = 600;
+const SHORT_SETTLE_MS = 80;
 /** A track that starts playing is scrolled to this row on screen (0-based: the 4th). */
 const PLAYING_ROW = 3;
 /**
@@ -221,6 +228,10 @@ export class TrackTable {
     const c = this.cols();
     return [c.album, c.added, c.bpm, c.key, c.mood, true].filter(Boolean);
   });
+  /** Asking for rows not loaded yet waits for the list to settle (see JUMP_SETTLE_MS). */
+  private wantTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Scroll position (px) the rows were last asked for at. */
+  private wantedAt = 0;
   private reportTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly body = viewChild.required<ElementRef<HTMLElement>>('body');
   private readonly injector = inject(Injector);
@@ -266,13 +277,20 @@ export class TrackTable {
       // Rows actually on screen (without the overscan): a change check refetches their pages.
       const { first } = this.range();
       const top = Math.floor(Math.max(0, this.scrollTop() - BODY_PAD) / ROW_HEIGHT) - first;
-      this.state.onScreen = rows.slice(Math.max(0, top), Math.max(0, top) + Math.ceil(this.viewHeight() / ROW_HEIGHT));
+      const onScreen = rows.slice(Math.max(0, top), Math.max(0, top) + Math.ceil(this.viewHeight() / ROW_HEIGHT));
+      if (id && onScreen.length) this.state.onScreen.set(id, onScreen);
       const wanted = rows.filter(isPending);
+      clearTimeout(this.wantTimer);
       if (!id || !wanted.length) return;
-      untracked(() => this.library.want(id, wanted).catch(err => {
-        console.warn('Could not load tracks', err);
-        this.toasts.show(`Couldn't load these tracks: ${err instanceof Error ? err.message : String(err)}`, 'tracks', 8000);
-      }));
+      const scrolledTo = this.scrollTop();
+      const jumped = Math.abs(scrolledTo - this.wantedAt) > 2 * this.viewHeight();
+      this.wantTimer = setTimeout(() => {
+        this.wantedAt = scrolledTo;
+        this.library.want(id, wanted).catch(err => {
+          console.warn('Could not load tracks', err);
+          this.toasts.show(`Couldn't load these tracks: ${err instanceof Error ? err.message : String(err)}`, 'tracks', 8000);
+        });
+      }, jumped ? JUMP_SETTLE_MS : SHORT_SETTLE_MS);
     });
     // Coming back to a playlist: the list returns to where it was (the playing track is then left
     // where it is, rather than scrolled to).
@@ -284,7 +302,7 @@ export class TrackTable {
       const top = this.state.scrollTops.get(id);
       if (top === undefined) return;
       untracked(() => {
-        this.scrollTo(top, 'auto');
+        this.scrollTo(top, 'auto', 'back to where this playlist was');
         this.userScrolled = true;
       });
     });
@@ -345,7 +363,7 @@ export class TrackTable {
         untracked(() => this.resorted.set(false));
         if (!here || i < 0) {
           pinned = undefined; // so the playing track is scrolled to when it turns up
-          return this.scrollTo(0, 'auto');
+          return this.scrollTo(0, 'auto', resorted ? 'sorted (or changed while sorted): to the top' : 'to the top');
         }
       }
       if (!entry || i < 0) return;
@@ -356,12 +374,14 @@ export class TrackTable {
       }
       pinned = { entry, index: i };
       // A new track glides into place; the same track moved by a re-sort is followed at once.
-      this.scrollTo((i - PLAYING_ROW) * ROW_HEIGHT, sameTrack ? 'auto' : 'smooth');
+      this.scrollTo((i - PLAYING_ROW) * ROW_HEIGHT, sameTrack ? 'auto' : 'smooth',
+        sameTrack ? `following the playing track, now row ${i + 1}` : `to the playing track, row ${i + 1}`);
     });
   }
 
   /** Scroll the list once it has rendered; counts as Setlist's own scroll, not the user's. */
-  private scrollTo(top: number, behavior: ScrollBehavior): void {
+  private scrollTo(top: number, behavior: ScrollBehavior, why: string): void {
+    console.debug('[setlist] scrolling the track list:', why, { top });
     this.userScrolled = false;
     this.scrollTop.set(top); // make those rows (and ask for them) without waiting for the scroll event
     afterNextRender(() => this.body().nativeElement.scrollTo({ top, behavior }), { injector: this.injector });
