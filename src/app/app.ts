@@ -6,6 +6,8 @@ import { Component, inject, signal } from '@angular/core';
 import { PlaybackState } from './services/playback-state';
 import { TrackActions } from './services/track-actions';
 import { ToastHost } from './components/toast-host';
+import { RestorePrompt } from './components/restore-prompt';
+import { Backup } from './services/backup';
 import { CoverMenu } from './components/cover-menu';
 import { PlayerBar } from './components/player-bar';
 import { PlaylistView } from './components/playlist-view';
@@ -27,7 +29,7 @@ function clampSidebar(px: number): number {
 
 @Component({
   selector: 'app-root',
-  imports: [Sidebar, PlaylistView, PlayerBar, ToastHost, CoverMenu],
+  imports: [Sidebar, PlaylistView, PlayerBar, ToastHost, CoverMenu, RestorePrompt],
   template: `
     <app-sidebar />
     <div class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize library"
@@ -38,6 +40,7 @@ function clampSidebar(px: number): number {
     <app-player-bar class="player" />
     <app-toast-host />
     <app-cover-menu />
+    <app-restore-prompt />
   `,
   styleUrl: './app.scss',
   host: {
@@ -50,6 +53,7 @@ function clampSidebar(px: number): number {
 export class App {
   private readonly state = inject(PlaybackState);
   private readonly actions = inject(TrackActions);
+  private readonly backup = inject(Backup);
 
   protected readonly minWidth = SIDEBAR_MIN;
   protected readonly defaultWidth = SIDEBAR_DEFAULT;
@@ -106,6 +110,8 @@ export class App {
    * to that favourite; Delete removes it from the playlist it is playing from; Ctrl+Z undoes those.
    */
   protected onKey(e: KeyboardEvent): void {
+    // The restore question is open: no shortcuts until it is answered.
+    if (this.backup.pending()) return;
     const typing = !!(e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]');
 
     // Ctrl+Z undoes the last copy/move (but leaves undo alone inside text fields).

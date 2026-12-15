@@ -106,6 +106,17 @@ export class TrackStore {
       r ? [{ id: r.id, f: r.f && { bpm: r.f[0], key: r.f[1], energy: r.f[2], valence: r.f[3] } }] : []);
   }
 
+  /** Every cached audio feature record (for a backup). */
+  async allFeatures(): Promise<FeatureRecord[]> {
+    const rows = await wrap(this.db.transaction(STORE_FEATURES).objectStore(STORE_FEATURES).getAll() as IDBRequest<FeatureRow[]>);
+    return rows.map(r => ({ id: r.id, f: r.f && { bpm: r.f[0], key: r.f[1], energy: r.f[2], valence: r.f[3] } }));
+  }
+
+  /** How many tracks have cached features (or are known to have none). */
+  async featureCount(): Promise<number> {
+    return wrap(this.db.transaction(STORE_FEATURES).objectStore(STORE_FEATURES).count());
+  }
+
   /** Store audio features. Silently does nothing once the cap is reached; throws on a storage error. */
   async putFeatures(records: FeatureRecord[]): Promise<void> {
     const tx = this.db.transaction(STORE_FEATURES, 'readwrite');

@@ -11,6 +11,7 @@ import { Playlist } from '../models/playlist';
 import { InView } from './in-view';
 import { PlaylistRow } from './playlist-row';
 import { ProgressBar } from './progress-bar';
+import { Backup } from '../services/backup';
 
 @Component({
   selector: 'app-sidebar',
@@ -54,6 +55,28 @@ import { ProgressBar } from './progress-bar';
         }
       </div>
     </section>
+    <section class="backup" aria-label="Backup">
+      <header class="lib-head">
+        <span>BACKUP</span>
+        @if (backup.busy()) { <span class="spinner" role="status" aria-label="Backing up"></span> }
+      </header>
+      <div class="backup-row">
+        <div class="combo">
+          <button class="main" [disabled]="backup.busy()" (click)="backupMenu.set(false); backup.cloud()"
+            title="Back up your favourites, hidden tracks, other choices and audio features to the cloud now">Cloud</button>
+          <button class="more" aria-label="More backup choices" aria-haspopup="menu" [attr.aria-expanded]="backupMenu()"
+            (click)="backupMenu.set(!backupMenu())">▾</button>
+          @if (backupMenu()) {
+            <div class="menu" role="menu">
+              <button role="menuitem" (click)="backupMenu.set(false); backup.cloud()">Cloud</button>
+              <button role="menuitem" (click)="backupMenu.set(false); backup.download()">Download</button>
+              <button role="menuitem" (click)="backupMenu.set(false); backup.upload()">Upload</button>
+            </div>
+          }
+        </div>
+        @if (backup.cloudSavedAt(); as at) { <span class="last" [title]="at">Last cloud backup {{ ago(at) }}</span> }
+      </div>
+    </section>
   `,
   styles: `
     :host { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-radius: 12px;
@@ -86,13 +109,47 @@ import { ProgressBar } from './progress-bar';
     @keyframes spin { to { transform: rotate(360deg); } }
     .list { overflow-y: auto; flex: 1; }
     .none { color: var(--muted); font-size: 13px; padding: 8px; }
+    .backup { flex: none; border-top: 1px solid var(--line); padding-top: 12px; }
+    .backup-row { display: flex; align-items: center; gap: 10px; padding: 0 4px 4px; }
+    .combo { position: relative; display: inline-flex; }
+    .combo > button { background: var(--field); border: 1px solid var(--line-2); color: var(--text); font: inherit;
+      font-size: 13px; cursor: pointer; padding: 6px 12px; }
+    .combo > button:hover:not(:disabled) { border-color: var(--text-2); }
+    .combo > button:disabled { color: var(--muted); cursor: default; }
+    .combo .main { border-radius: 999px 0 0 999px; }
+    .combo .more { border-radius: 0 999px 999px 0; border-left: 0; padding: 6px 10px; }
+    .combo .menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; min-width: 140px; padding: 4px;
+      background: #282830; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+    .combo .menu button { display: block; width: 100%; background: none; border: 0; border-radius: 4px; padding: 8px 10px;
+      color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+    .combo .menu button:hover, .combo .menu button:focus-visible { background: var(--selected); outline: none; }
+    .last { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   `,
+  host: {
+    '(document:click)': 'closeBackupMenu($event)',
+    '(document:keydown.escape)': 'backupMenu.set(false)',
+  },
 })
 export class Sidebar {
   protected readonly library = inject(MusicLibrary);
   protected readonly state = inject(PlaybackState);
   protected readonly filter = signal('');
   protected readonly editing = signal(false);
+  protected readonly backup = inject(Backup);
+  protected readonly backupMenu = signal(false);
+
+  protected closeBackupMenu(e: MouseEvent): void {
+    if (this.backupMenu() && !(e.target as Element | null)?.closest('.combo')) this.backupMenu.set(false);
+  }
+
+  /** "just now", "5 min ago", "3 hr ago", else the date. */
+  protected ago(iso: string): string {
+    const min = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+    if (min < 1) return 'just now';
+    if (min < 60) return `${min} min ago`;
+    if (min < 24 * 60) return `${Math.round(min / 60)} hr ago`;
+    return `on ${new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' })}`;
+  }
   /** Uncommitted favourite ids while editing; null otherwise. */
   private readonly draft = signal<string[] | null>(null);
   private readonly everything = computed(() => [...this.library.targets(), ...this.library.sources()]);
