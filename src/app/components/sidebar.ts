@@ -61,20 +61,19 @@ import { Backup } from '../services/backup';
         @if (backup.busy()) { <span class="spinner" role="status" aria-label="Backing up"></span> }
       </header>
       <div class="backup-row">
+        @if (backup.cloudSavedAt(); as at) { <span class="last" [title]="at">Last cloud backup {{ ago(at) }}</span> }
         <div class="combo">
-          <button class="main" [disabled]="backup.busy()" (click)="backupMenu.set(false); backup.cloud()"
-            title="Back up your favourites, hidden tracks, other choices and audio features to the cloud now">Cloud</button>
+          <button class="main" [disabled]="backup.busy()" (click)="backupMenu.set(false); backup.download()"
+            title="Save a backup file of your favourites, hidden tracks, other choices and audio features">Download</button>
           <button class="more" aria-label="More backup choices" aria-haspopup="menu" [attr.aria-expanded]="backupMenu()"
             (click)="backupMenu.set(!backupMenu())">▾</button>
           @if (backupMenu()) {
             <div class="menu" role="menu">
-              <button role="menuitem" (click)="backupMenu.set(false); backup.cloud()">Cloud</button>
               <button role="menuitem" (click)="backupMenu.set(false); backup.download()">Download</button>
               <button role="menuitem" (click)="backupMenu.set(false); backup.upload()">Upload</button>
             </div>
           }
         </div>
-        @if (backup.cloudSavedAt(); as at) { <span class="last" [title]="at">Last cloud backup {{ ago(at) }}</span> }
       </div>
     </section>
   `,
@@ -111,14 +110,15 @@ import { Backup } from '../services/backup';
     .none { color: var(--muted); font-size: 13px; padding: 8px; }
     .backup { flex: none; border-top: 1px solid var(--line); padding-top: 12px; }
     .backup-row { display: flex; align-items: center; gap: 10px; padding: 0 4px 4px; }
-    .combo { position: relative; display: inline-flex; }
+    /* The button sits at the right; the last-backup note takes the space to its left. */
+    .combo { position: relative; display: inline-flex; margin-left: auto; flex: none; }
     .combo > button { background: var(--field); border: 1px solid var(--line-2); color: var(--text); font: inherit;
       font-size: 13px; cursor: pointer; padding: 6px 12px; }
     .combo > button:hover:not(:disabled) { border-color: var(--text-2); }
     .combo > button:disabled { color: var(--muted); cursor: default; }
     .combo .main { border-radius: 999px 0 0 999px; }
     .combo .more { border-radius: 0 999px 999px 0; border-left: 0; padding: 6px 10px; }
-    .combo .menu { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 10; min-width: 140px; padding: 4px;
+    .combo .menu { position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 10; min-width: 140px; padding: 4px;
       background: #282830; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
     .combo .menu button { display: block; width: 100%; background: none; border: 0; border-radius: 4px; padding: 8px 10px;
       color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }

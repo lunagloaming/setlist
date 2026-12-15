@@ -138,14 +138,6 @@ export class Backup {
     setInterval(() => void this.tick(false), CHECK_EVERY_MS);
   }
 
-  /** The Cloud button: back up now. */
-  async cloud(): Promise<void> {
-    await this.run(async () => {
-      const r = await this.saveToCloud();
-      this.toasts.show(`Backed up to the cloud (${sizeOf(r.bytes)})`, 'backup', 5000, undefined, 'info');
-    });
-  }
-
   /** The Download button: save a backup file. */
   async download(): Promise<void> {
     await this.run(async () => {
