@@ -20,8 +20,13 @@ const SETTINGS_KEYS = [
 const SYNC_KEY = 'setlist.backupSync';
 const CLOUD_URL = 'api/backup';
 const FORMAT = 1;
-/** How often to look for changes worth backing up (ms); the first look is sooner. */
-const CHECK_EVERY_MS = 5 * 60_000;
+/**
+ * How often to look for changes worth backing up (ms; a local look, no network unless there is
+ * something to send); the first look, which also checks the cloud for a newer backup, is sooner.
+ * A change is sent once it has held for one look, so a crash loses at most about a minute of
+ * backup, and even that goes at the next start (what was last backed up is kept in localStorage).
+ */
+const CHECK_EVERY_MS = 30_000;
 const FIRST_CHECK_MS = 15_000;
 /** Back up again once this many more tracks have audio features than at the last backup. */
 const FEATURES_STEP = 200;
@@ -133,9 +138,21 @@ export class Backup {
   /** A backup waiting for the user to restore it or keep this browser's choices (see RestorePrompt). */
   readonly pending = signal<{ doc: BackupDoc; from: 'cloud' | 'file'; favourites: number } | null>(null);
 
+  /** The settings hash at the previous look: a change is sent once it has held for one look. */
+  private lastLook = '';
+  private checkedCloud = false;
+
   constructor() {
-    setTimeout(() => void this.tick(true), FIRST_CHECK_MS);
-    setInterval(() => void this.tick(false), CHECK_EVERY_MS);
+    setTimeout(() => void this.tick(), FIRST_CHECK_MS);
+    setInterval(() => void this.tick(), CHECK_EVERY_MS);
+  }
+
+  /** The menu's Cloud: back up now (say, when done for the day). */
+  async cloud(): Promise<void> {
+    await this.run(async () => {
+      const r = await this.saveToCloud();
+      this.toasts.show(`Backed up to the cloud (${sizeOf(r.bytes)})`, 'backup', 5000, undefined, 'info');
+    });
   }
 
   /** The Download button: save a backup file. */
@@ -222,17 +239,28 @@ export class Backup {
    * Note any change to the settings; on the first look, see whether the cloud has something newer;
    * then back up if there is something new here.
    */
-  private async tick(first: boolean): Promise<void> {
+  private async tick(): Promise<void> {
     // Nothing is backed up while the user is being asked about a backup: it would replace it.
     if (this.busy() || this.pending() || !SpotifyAuth.accessToken()) return;
     const settings = readSettings();
     const hash = hashOf(settings);
     if (hash !== this.sync.hash) this.saveSync({ hash, changedAt: this.sync.hash ? new Date().toISOString() : this.sync.changedAt });
+    const held = hash === this.lastLook;
+    this.lastLook = hash;
+    const first = !this.checkedCloud;
+    if (!first) {
+      // Locally, without the network: anything to send that has held since the last look?
+      const featureCount = await (await this.store)?.featureCount().catch(() => 0) ?? 0;
+      const changed = hash !== this.sync.savedHash && hasFavourites(settings);
+      const moreFeatures = featureCount - (this.sync.savedFeatures ?? 0) >= FEATURES_STEP;
+      if (!((changed && held) || moreFeatures)) return;
+    }
     this.busy.set(true);
     try {
       const info = await this.cloudFetch(`${CLOUD_URL}/info`);
       const cloud = info.ok ? ((await info.json()) as { savedAt: string }).savedAt : null;
       this.cloudSavedAt.set(cloud);
+      this.checkedCloud = true;
       if (cloud && cloud !== this.sync.cloudSeen && (first || cloud > (this.sync.cloudSeen ?? ''))) {
         // Newer in the cloud than anything this browser made or saw: from another computer or browser.
         const doc = await readBackup(await (await this.cloudFetch(CLOUD_URL)).blob());
@@ -285,7 +313,7 @@ export class Backup {
     if (p?.from === 'cloud') {
       // savedHash cleared: this browser's choices go to the cloud at once (if it has any).
       this.saveSync({ cloudSeen: p.doc.savedAt, changedAt: new Date().toISOString(), savedHash: '' });
-      void this.tick(false);
+      void this.tick();
     }
   }
 

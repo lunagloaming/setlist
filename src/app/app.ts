@@ -114,6 +114,13 @@ export class App {
     if (this.backup.pending()) return;
     const typing = !!(e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable]');
 
+    // Ctrl/Cmd+S: back up to the cloud now (instead of the browser saving the page).
+    if (e.key.toLowerCase() === 's' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      void this.backup.cloud();
+      return;
+    }
+
     // Ctrl+Z undoes the last copy/move (but leaves undo alone inside text fields).
     if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
       if (typing || e.defaultPrevented) return;

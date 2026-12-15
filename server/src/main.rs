@@ -32,6 +32,8 @@ const MIN_PUT_INTERVAL: Duration = Duration::from_secs(5);
 /// How long a token's owner is remembered (Spotify tokens last an hour).
 const TOKEN_TTL: Duration = Duration::from_secs(600);
 const WORKERS: usize = 4;
+/// Most a backup may unpack to (a check against gzip bombs; real ones are well under 10 MB).
+const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
 
 struct State {
     root: PathBuf,
@@ -127,6 +129,17 @@ fn saved_at(p: &Path) -> String {
     format!("{}-{}-{}T{}:{}:{}.{}Z", &n[0..4], &n[4..6], &n[6..8], &n[9..11], &n[11..13], &n[13..15], &n[15..18])
 }
 
+/// Whether an upload is a whole backup: gzip that unpacks completely (a browser killed mid-upload
+/// leaves it cut short) into a JSON object. Anything else is refused, so the newest backup kept is
+/// always one that can be restored.
+fn is_whole_backup(body: &[u8]) -> bool {
+    let mut text = Vec::new();
+    let unpacked = flate2::read::GzDecoder::new(body).take(MAX_UNPACKED + 1).read_to_end(&mut text);
+    unpacked.is_ok()
+        && (text.len() as u64) <= MAX_UNPACKED
+        && serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|v| v.is_object())
+}
+
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid header")
 }
@@ -186,12 +199,19 @@ fn handle(st: &State, mut req: Request) {
         };
     }
 
+    let expected = req.body_length().unwrap_or(0);
     let mut body = Vec::new();
     if req.as_reader().take(MAX_BYTES as u64 + 1).read_to_end(&mut body).is_err() || body.len() > MAX_BYTES {
         return error(req, 413, "Backup too large");
     }
+    if body.len() != expected {
+        return error(req, 400, "The backup arrived incomplete");
+    }
     if !body.starts_with(&[0x1f, 0x8b]) {
         return error(req, 415, "Expected a gzipped backup");
+    }
+    if !is_whole_backup(&body) {
+        return error(req, 400, "The backup is damaged or incomplete; the previous one is kept");
     }
     {
         let mut last = st.last_put.lock().unwrap();
@@ -256,6 +276,20 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(20_437), (2025, 12, 15));
         assert_eq!(civil(11_016), (2000, 2, 29));
+    }
+
+    #[test]
+    fn whole_backups_only() {
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(br#"{"format":1,"app":"setlist","settings":{},"features":[]}"#).unwrap();
+        let whole = enc.finish().unwrap();
+        assert!(is_whole_backup(&whole));
+        assert!(!is_whole_backup(&whole[..whole.len() - 6]), "cut short");
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(b"[1, 2").unwrap();
+        assert!(!is_whole_backup(&enc.finish().unwrap()), "not JSON");
     }
 
     #[test]

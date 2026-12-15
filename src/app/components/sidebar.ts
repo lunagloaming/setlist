@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList, moveItemInArray } from '@angular/cdk/drag-drop';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { PlaybackState } from '../services/playback-state';
 import { MusicLibrary } from '../services/music-library';
 import { matchesFilter } from '../util/format';
@@ -61,7 +61,7 @@ import { Backup } from '../services/backup';
         @if (backup.busy()) { <span class="spinner" role="status" aria-label="Backing up"></span> }
       </header>
       <div class="backup-row">
-        @if (backup.cloudSavedAt(); as at) { <span class="last" [title]="at">Last cloud backup {{ ago(at) }}</span> }
+        @if (backup.cloudSavedAt(); as at) { <span class="last" [title]="at">Last cloud backup {{ lastBackup() }}</span> }
         <div class="combo">
           <button class="main" [disabled]="backup.busy()" (click)="backupMenu.set(false); backup.download()"
             title="Save a backup file of your favourites, hidden tracks, other choices and audio features">Download</button>
@@ -71,6 +71,9 @@ import { Backup } from '../services/backup';
             <div class="menu" role="menu">
               <button role="menuitem" (click)="backupMenu.set(false); backup.download()">Download</button>
               <button role="menuitem" (click)="backupMenu.set(false); backup.upload()">Upload</button>
+              <button role="menuitem" class="sep" (click)="backupMenu.set(false); backup.cloud()"
+                title="Back up to the cloud now (Ctrl+S or ⌘S; it also happens on its own, shortly after each change)">Cloud
+                <span class="kbd">{{ saveKey }}</span></button>
             </div>
           }
         </div>
@@ -123,6 +126,8 @@ import { Backup } from '../services/backup';
     .combo .menu button { display: block; width: 100%; background: none; border: 0; border-radius: 4px; padding: 8px 10px;
       color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
     .combo .menu button:hover, .combo .menu button:focus-visible { background: var(--selected); outline: none; }
+    .combo .menu .kbd { float: right; margin-left: 16px; color: var(--muted); font-size: 11px; }
+    .combo .menu .sep { border-top: 1px solid var(--line); border-radius: 0 0 4px 4px; margin-top: 4px; }
     .last { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   `,
   host: {
@@ -137,17 +142,32 @@ export class Sidebar {
   protected readonly editing = signal(false);
   protected readonly backup = inject(Backup);
   protected readonly backupMenu = signal(false);
+  /** The cloud backup shortcut as this computer spells it. */
+  protected readonly saveKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘S' : 'Ctrl+S';
 
   protected closeBackupMenu(e: MouseEvent): void {
     if (this.backupMenu() && !(e.target as Element | null)?.closest('.combo')) this.backupMenu.set(false);
   }
 
-  /** "just now", "5 min ago", "3 hr ago", else the date. */
-  protected ago(iso: string): string {
-    const min = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+  /** The time, every 30 s, so "Last cloud backup …" keeps up while the window sits open. */
+  private readonly now = signal(Date.now());
+  private readonly clock = setInterval(() => this.now.set(Date.now()), 30_000);
+  protected readonly lastBackup = computed(() => {
+    const at = this.backup.cloudSavedAt();
+    return at ? this.ago(at, this.now()) : '';
+  });
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => clearInterval(this.clock));
+  }
+
+  /** "just now", "5 min ago", "3 hr ago", "2 days ago", else the date. */
+  private ago(iso: string, now: number): string {
+    const min = Math.round((now - Date.parse(iso)) / 60_000);
     if (min < 1) return 'just now';
     if (min < 60) return `${min} min ago`;
     if (min < 24 * 60) return `${Math.round(min / 60)} hr ago`;
+    if (min < 7 * 24 * 60) { const d = Math.round(min / (24 * 60)); return d === 1 ? 'a day ago' : `${d} days ago`; }
     return `on ${new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' })}`;
   }
   /** Uncommitted favourite ids while editing; null otherwise. */
