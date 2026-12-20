@@ -42,8 +42,14 @@ import { Backup } from '../services/backup';
         <span>LIBRARY</span>
         @if (library.busy()) { <span class="spinner" role="status" aria-label="Loading playlists"></span> }
       </header>
-      <input type="search" placeholder="Search playlists" aria-label="Search playlists" [value]="filter()"
-        (input)="filter.set($any($event.target).value)" />
+      <div class="search">
+        <input #search type="search" placeholder="Search playlists" aria-label="Search playlists" [value]="filter()"
+          (input)="filter.set($any($event.target).value)" (keydown.escape)="clearSearch(search, $event)" />
+        @if (filter()) {
+          <button class="clear" aria-label="Clear the search" title="Clear the search (Esc)"
+            (click)="clearSearch(search)">×</button>
+        }
+      </div>
       <div class="list">
         @for (p of filtered(); track p.id) {
           <app-playlist-row [playlist]="p" [durationSec]="library.durations().get(p.id) ?? 0"
@@ -102,9 +108,15 @@ import { Backup } from '../services/backup';
     .sources { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line);
       padding-top: 12px; }
     header { font-size: 11px; letter-spacing: .1em; font-weight: 700; padding: 0 8px 10px; }
-    input { background: var(--field); border: 1px solid var(--line); border-radius: 999px; color: inherit;
-      padding: 10px 14px; margin: 0 4px 10px; font: inherit; font-size: 13px; outline: none; }
+    .search { position: relative; display: flex; margin: 0 4px 10px; }
+    input { flex: 1; min-width: 0; background: var(--field); border: 1px solid var(--line); border-radius: 999px;
+      color: inherit; padding: 10px 34px 10px 14px; margin: 0; font: inherit; font-size: 13px; outline: none; }
     input:focus { border-color: var(--accent); }
+    input::-webkit-search-cancel-button { display: none; } /* ours clears and lets go of the keys too */
+    .clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px;
+      border: 0; border-radius: 50%; background: none; color: var(--muted); font-size: 18px; line-height: 1;
+      padding: 0; cursor: pointer; }
+    .clear:hover { color: var(--accent); background: var(--hover); }
     .lib-head { display: flex; align-items: center; gap: 8px; }
     .spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-2);
       border-top-color: var(--accent); animation: spin .8s linear infinite; }
@@ -139,6 +151,14 @@ export class Sidebar {
   protected readonly library = inject(MusicLibrary);
   protected readonly state = inject(PlaybackState);
   protected readonly filter = signal('');
+
+  /** × or Esc: empty the search and leave the box, so the playback keys work again. */
+  protected clearSearch(box: HTMLInputElement, e?: Event): void {
+    e?.preventDefault();
+    this.filter.set('');
+    box.value = '';
+    box.blur();
+  }
   protected readonly editing = signal(false);
   protected readonly backup = inject(Backup);
   protected readonly backupMenu = signal(false);
