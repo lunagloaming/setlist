@@ -17,8 +17,10 @@ function setup(session?: unknown, keepStorage = false) {
   if (!keepStorage) localStorage.clear();
   if (session) localStorage.setItem('setlist.session', JSON.stringify(session));
   const plays: { id: string; posMs: number }[] = [];
+  /** What the player calls when a track finishes on its own. */
+  let ended = () => {};
   const engine = {
-    listen: () => {},
+    listen: (_state: unknown, onEnded: () => void) => void (ended = onEnded),
     play: async (id: string, posMs: number) => void plays.push({ id, posMs }),
     pause: async () => {},
     resume: async () => {},
@@ -55,7 +57,7 @@ function setup(session?: unknown, keepStorage = false) {
     state.selectedId.set(id);
     state.selected.set({ id, name: id, owner: '', color: '#000', trackIds: [], tracks, durationSec: 0 } as PlaylistDetail);
   };
-  return { state, plays, open, library };
+  return { state, plays, open, library, ended: () => ended() };
 }
 
 afterEach(() => TestBed.resetTestingModule());
@@ -81,6 +83,15 @@ describe('PlaybackState queue', () => {
     expect(state.next()).toBe(true);
     expect(plays.at(-1)).toEqual({ id: 'b', posMs: 20_000 });
     expect(state.next()).toBe(false);
+  });
+
+  it('starts the track after one that ended a fifth of the way in too', () => {
+    const { state, plays, ended } = setup();
+    const list = [track('a'), track('b')];
+    state.play(list[0], list, 0);
+    ended();
+    expect(state.current()).toBe(list[1]);
+    expect(plays.at(-1)).toEqual({ id: 'b', posMs: 20_000 });
   });
 
   it('follows the current sort, even with another playlist open', () => {
