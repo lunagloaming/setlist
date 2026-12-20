@@ -4,12 +4,23 @@
  */
 import { inject, Injectable } from '@angular/core';
 import { SpotifyAuth } from '../auth/spotify-auth';
-import { API } from './spotify-playlists';
+import { Track } from '../models/track';
+import { API, colorFor, thumbnail } from './spotify-playlists';
 import { Toasts } from './toasts';
 import { retryDelaySec } from '../util/retry';
 
 /** The parts of the Spotify Web Playback SDK we use. */
-interface SdkTrack { id: string | null; uri: string; linked_from?: { id: string | null } }
+interface SdkImage { url: string; width?: number | null; height?: number | null }
+interface SdkTrack {
+  id: string | null;
+  uri: string;
+  type?: string;
+  name?: string;
+  duration_ms?: number;
+  artists?: { name: string }[];
+  album?: { name?: string; images?: SdkImage[] };
+  linked_from?: { id: string | null };
+}
 interface SdkState {
   paused: boolean;
   /** ms */
@@ -44,6 +55,13 @@ export interface EngineState {
   trackId: string;
   positionMs: number;
   paused: boolean;
+  /** The track as the player describes it (title, artists, album, artwork, length). */
+  track: Track;
+  /**
+   * Setlist asked for another track and is waiting for it to start: this report is about what
+   * was playing before (or a stale one), not a change made in Spotify.
+   */
+  waiting: boolean;
 }
 
 /**
@@ -66,6 +84,11 @@ export class SpotifyPlayer {
   private loadedId: string | null = null;
   private last: EngineState | null = null;
   private startWatch: { trackId: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  /**
+   * The track asked for by the latest play(), until the player reports it (or the request fails,
+   * or it doesn't start in time). Meanwhile reports about other tracks are what was playing before.
+   */
+  private expecting: string | null = null;
   private onState: (s: EngineState) => void = () => {};
   private onEnded: () => void = () => {};
 
@@ -95,6 +118,7 @@ export class SpotifyPlayer {
   async play(trackId: string, positionMs: number): Promise<void> {
     void this.player?.activateElement().catch(() => {}); // synchronous part of the click
     if (trackId.startsWith('local:')) throw this.fail(new Error("Local files can't be played here"));
+    this.expecting = trackId;
     const seq = ++this.playSeq;
     const previous = this.playChain;
     let finished!: () => void;
@@ -116,6 +140,7 @@ export class SpotifyPlayer {
       if (!res.ok) throw new Error(await describe(res));
       this.watchStart(trackId);
     } catch (err) {
+      if (seq === this.playSeq) this.expecting = null;
       throw this.fail(err);
     } finally {
       finished();
@@ -130,6 +155,7 @@ export class SpotifyPlayer {
     this.cancelStartWatch();
     const timer = setTimeout(() => {
       this.startWatch = null;
+      if (this.expecting === trackId) this.expecting = null;
       this.toasts.show("Playback didn't start (the browser may be blocking autoplay); press play to continue", 'autoplay');
     }, START_TIMEOUT_MS);
     this.startWatch = { trackId, timer };
@@ -198,9 +224,12 @@ export class SpotifyPlayer {
     }
     const cur = s.track_window.current_track;
     const trackId = cur.linked_from?.id ?? cur.id;
-    if (!trackId) return;
+    if (!trackId || (cur.type && cur.type !== 'track')) return; // an episode or an ad
     this.loadedId = trackId;
-    const state: EngineState = { trackId, positionMs: s.position, paused: s.paused };
+    if (this.expecting === trackId) this.expecting = null;
+    const state: EngineState = {
+      trackId, positionMs: s.position, paused: s.paused, track: sdkTrack(trackId, cur), waiting: this.expecting !== null,
+    };
     // A track that finishes on its own reports "paused at 0" with itself among the previous tracks.
     const ended = !!this.last && !this.last.paused && s.paused && s.position === 0 &&
       s.track_window.previous_tracks.some(t => (t.linked_from?.id ?? t.id) === trackId);
@@ -245,6 +274,23 @@ export class SpotifyPlayer {
       return res;
     }
   }
+}
+
+/** A track as the player reports it, in Setlist's own form. */
+function sdkTrack(id: string, t: SdkTrack): Track {
+  const images = (t.album?.images ?? [])
+    .map(i => ({ url: i.url, width: i.width ?? null, height: i.height ?? null }))
+    .sort((a, b) => (b.width ?? 0) - (a.width ?? 0)); // largest first
+  return {
+    id,
+    title: t.name ?? '',
+    artists: (t.artists ?? []).map(a => a.name).join(', '),
+    album: t.album?.name ?? '',
+    durationSec: Math.round((t.duration_ms ?? 0) / 1000),
+    color: colorFor(id),
+    imageUrl: thumbnail(images),
+    largeImageUrl: images[0]?.url,
+  };
 }
 
 async function describe(res: Response): Promise<string> {

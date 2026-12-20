@@ -36,7 +36,7 @@ function setup(stored?: unknown, readOnly: string[] = [], insertAt?: (playlistId
     unhideTrack: (p: string, id: string) => hidden.delete(`${p}/${id}`),
   };
   const hidden = new Set<string>();
-  const state = { current: () => playing, playingFrom: 'src', reload: async () => {}, movedAway: () => {} };
+  const state = { current: () => playing, playingFrom: 'src' as string | undefined, reload: async () => {}, movedAway: () => {} };
   TestBed.configureTestingModule({
     providers: [
       { provide: MusicLibrary, useValue: library },
@@ -47,7 +47,7 @@ function setup(stored?: unknown, readOnly: string[] = [], insertAt?: (playlistId
   });
   const actions = TestBed.inject(TrackActions);
   const settle = () => new Promise(r => setTimeout(r));
-  return { actions, lists, hidden, settle, play: (id: string) => (playing = track(id)) };
+  return { actions, lists, hidden, settle, state, play: (id: string) => (playing = track(id)) };
 }
 
 describe('TrackActions delete', () => {
@@ -109,6 +109,15 @@ describe('TrackActions key presses', () => {
     play('c'); // e.g. the down arrow, before the copy has run
     await settle();
     expect(lists.fav).toEqual(['b']);
+  });
+
+  it('a number adds a track that came from no playlist (picked in Spotify): nothing to move it out of', async () => {
+    const { actions, lists, settle, state, play } = setup();
+    play('alt');
+    state.playingFrom = undefined;
+    actions.send(1, false);
+    await settle();
+    expect(lists).toEqual({ src: ['a', 'b', 'c'], fav: ['alt'] });
   });
 });
 
