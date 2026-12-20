@@ -30,7 +30,8 @@ Share, then **Add to Home Screen**. It still needs a connection and your Spotify
 
 - **Favourites** (top left) are the playlists you send tracks to. They're numbered 1, 2, 3 and so on.
 - **Library** (below) lists your other playlists, most recently changed first. Type in **Search playlists** to
-  filter them. While you search, favourites that match are listed too.
+  filter them. While you search, favourites that match are listed too. The **×** at the right of the box, or `Esc`,
+  clears the search and leaves the box, so the keyboard shortcuts work again.
 - **The playlist view** (centre) shows the selected playlist: its cover, name, track count, total length and owner,
   then its tracks.
 - **The player bar** (bottom) shows the playing track, the previous, play/pause and next buttons, and a seek bar with
