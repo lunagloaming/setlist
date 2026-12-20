@@ -109,7 +109,7 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
         @let valence = f?.valence ?? t.valence;
         <div class="row" [class.playing]="isPlayingRow(t)" [class.hidden]="state.hiddenIds().has(t.id)"
           [attr.title]="state.hiddenIds().has(t.id) ? 'Hidden: moved out of a playlist you can’t edit' : null"
-          (click)="state.playClicked(t, sorted())">
+          (dblclick)="state.playClicked(t, sorted())" (mousedown)="keepSelection($event)">
           <span class="num">
             @if (isPlayingRow(t)) { <span class="note">♪</span> } @else { {{ i + 1 }} }
           </span>
@@ -394,6 +394,11 @@ export class TrackTable {
     const id = this.state.selectedId();
     // Not while a playlist is still being put back (its list may be empty, or not yet scrolled).
     if (id && id === this.restoredFor && this.sorted().length) this.state.scrollTops.set(id, top);
+  }
+
+  /** A double-click plays the row: don't let it also select a word of the row's text. */
+  protected keepSelection(e: MouseEvent): void {
+    if (e.detail > 1) e.preventDefault();
   }
 
   /** The row of the playing track: in the list it plays from, that exact entry; elsewhere, any copy. */

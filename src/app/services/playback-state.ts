@@ -540,7 +540,7 @@ export class PlaybackState {
     this.engine.play(track.id, position * 1000).catch(() => this.setPlaying(false));
   }
 
-  /** Clicking a track starts it a fifth of the way in. */
+  /** Double-clicking a track starts it a fifth of the way in. */
   playClicked(track: Track, from: Track[] = this.displayed ?? this.shownTracks()): void {
     this.play(track, from, introSkip(track));
   }

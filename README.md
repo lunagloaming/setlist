@@ -48,7 +48,7 @@ Setlist checks with Spotify whether it has changed since it was cached, and relo
 
 ### Playing music
 
-- Click a track to play it. It starts a fifth of the way in, which skips most intros. So does a track you skip to
+- Double-click a track to play it. It starts a fifth of the way in, which skips most intros. So does a track you skip to
   with `↑` / `↓` or the previous and next buttons, and the track that plays after a move or delete. A track that
   follows one that ended on its own plays from the start.
 - The **▶** button above the track list plays the playlist from its first track.

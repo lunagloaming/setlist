@@ -57,3 +57,30 @@ describe('TrackTable with a long playlist', () => {
     expect(library.wanted.at(-1)).toContain(tracks[5000]);
   });
 });
+
+describe('TrackTable rows', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    TestBed.configureTestingModule({
+      imports: [TrackTable],
+      providers: [...appConfig.providers!, { provide: MusicLibrary, useClass: DummyLibrary }],
+    });
+  });
+
+  it('play on a double-click, not a single click', async () => {
+    const tracks = Array.from({ length: 20 }, (_, i) => track(i));
+    const state = TestBed.inject(PlaybackState);
+    const played: Track[] = [];
+    state.playClicked = (t: Track) => void played.push(t);
+    state.selectedId.set('small');
+    const fixture = TestBed.createComponent(TrackTable);
+    fixture.componentRef.setInput('tracks', tracks);
+    await fixture.whenStable();
+    const row = (fixture.nativeElement as HTMLElement).querySelectorAll('.body .row')[3] as HTMLElement;
+
+    row.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    expect(played).toEqual([]);
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+    expect(played).toEqual([tracks[3]]);
+  });
+});
