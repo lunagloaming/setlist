@@ -59,6 +59,10 @@ Setlist checks with Spotify whether it has changed since it was cached, and relo
 - The playing track is marked with **♪** and highlighted. When a track starts, the list scrolls so that it is the
   fourth track on screen, which leaves the few before it in view.
 - Setlist appears as a Spotify Connect device called **Setlist**, so you can also see it in Spotify's own apps.
+- If you pick a different track in a Spotify app while it plays on the Setlist device (an alternate version, say),
+  the bar at the bottom shows that track, and the number keys act on it. If it isn't in the playlist, nothing is
+  highlighted, and `↑` / `↓` go back to the playlist: `↑` to the track you left, `↓` to the one after it. Tracks
+  playing on another device aren't followed.
 
 ### Favourites
 
@@ -124,6 +128,8 @@ While a track plays, press a number key to send it to that favourite playlist:
   track is always added first, so a failed step can never lose it.
 - **Copy** (`Shift` + `1`–`9`) adds it to the favourite and leaves it where it is.
 - **Delete** (`Delete`) removes the track from the playlist it is playing from.
+- A track you picked in a Spotify app didn't come from a playlist, so there's nothing to move it out of: a number
+  key **adds** it to the favourite, the same as a copy, and `Delete` does nothing.
 - The key means the favourite and the track **at the moment you press it**, even if earlier actions are still
   running or the next track has started by then.
 - If you have Setlist open in more than one tab or window, changing favourites in one changes them in all.

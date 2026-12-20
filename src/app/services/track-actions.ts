@@ -63,7 +63,10 @@ export class TrackActions {
   private readonly undoStack: Action[] = loadUndo();
   private chain: Promise<void> = Promise.resolve();
 
-  /** Favourite number `n` (1-based, as on its badge): copy (shift) or move the playing track there. */
+  /**
+   * Favourite number `n` (1-based, as on its badge): copy (shift) or move the playing track there.
+   * A track that didn't come from a playlist (e.g. picked in Spotify) is added: there's nothing to move it out of.
+   */
   send(n: number, copy: boolean): void {
     // What the key means is fixed when it is pressed: the favourite numbered n and the track playing
     // now, even if earlier actions are still running or playback moves on before this one's turn.
@@ -120,9 +123,7 @@ export class TrackActions {
     if (!track) return void this.toasts.show('Nothing is playing', 'edit');
     const targetName = `“${target.name}”`;
 
-    if (!copy && !sourceId) {
-      return void this.toasts.show("Can't move: the playing track didn't come from a playlist", 'edit');
-    }
+    if (!sourceId) copy = true;
     if (sourceId === target.id) return void this.toasts.show(`Already in ${targetName}`, 'edit');
 
     // A large favourite is checked for the track only if it is loaded whole already (no network);
@@ -140,8 +141,9 @@ export class TrackActions {
       const action: Action = { kind: 'copy', track, targetId: target.id, targetPos };
       this.pushUndo(action);
       await this.refresh(target.id);
-      this.toasts.show(`Copied to ${targetName}`, 'edit');
-      if (unchecked) this.followUpLarge(target, action, `Copied to ${targetName}`);
+      const done = `${sourceId ? 'Copied' : 'Added'} to ${targetName}`;
+      this.toasts.show(done, 'edit');
+      if (unchecked) this.followUpLarge(target, action, done);
       return;
     }
 

@@ -8,7 +8,7 @@ import { PlaylistDetail } from '../models/playlist';
 import { isPending, pendingTrack, Track } from '../models/track';
 import { MusicLibrary } from './music-library';
 import { indexOfEntry, PlaybackState } from './playback-state';
-import { SpotifyPlayer } from './spotify-player';
+import { EngineState, SpotifyPlayer } from './spotify-player';
 
 const track = (id: string, title = id): Track => ({ id, title, artists: '', album: '', durationSec: 100, color: '#000' });
 
@@ -17,10 +17,11 @@ function setup(session?: unknown, keepStorage = false) {
   if (!keepStorage) localStorage.clear();
   if (session) localStorage.setItem('setlist.session', JSON.stringify(session));
   const plays: { id: string; posMs: number }[] = [];
-  /** What the player calls when a track finishes on its own. */
+  /** What the player calls when a track finishes on its own, and with every change it reports. */
   let ended = () => {};
+  let report: (s: EngineState) => void = () => {};
   const engine = {
-    listen: (_state: unknown, onEnded: () => void) => void (ended = onEnded),
+    listen: (onState: (s: EngineState) => void, onEnded: () => void) => { report = onState; ended = onEnded; },
     play: async (id: string, posMs: number) => void plays.push({ id, posMs }),
     pause: async () => {},
     resume: async () => {},
@@ -57,7 +58,10 @@ function setup(session?: unknown, keepStorage = false) {
     state.selectedId.set(id);
     state.selected.set({ id, name: id, owner: '', color: '#000', trackIds: [], tracks, durationSec: 0 } as PlaylistDetail);
   };
-  return { state, plays, open, library, ended: () => ended() };
+  /** The player reports `t` playing (as when it is picked in the Spotify app); `waiting`: see EngineState. */
+  const reports = (t: Track, waiting = false) =>
+    report({ trackId: t.id, positionMs: 5000, paused: false, track: t, waiting });
+  return { state, plays, open, library, ended: () => ended(), reports };
 }
 
 afterEach(() => TestBed.resetTestingModule());
@@ -120,6 +124,62 @@ describe('PlaybackState queue', () => {
     expect(plays.at(-1)).toEqual({ id: 'c', posMs: 20_000 });
     expect(state.prev()).toBe(true);
     expect(state.current()).toBe(a); // b is no longer in the queue
+  });
+});
+
+describe('PlaybackState following Spotify', () => {
+  it('shows a track picked in Spotify, outside the playlist: no source, next/previous go back', () => {
+    const { state, open, plays, reports } = setup();
+    const a = track('a'), b = track('b'), c = track('c'), alt = track('alt');
+    open('p', [a, b, c]);
+    state.play(b, state.shownTracks());
+    reports(b);
+    reports(alt);
+    expect(state.current()).toBe(alt);
+    expect(state.playingEntry()).toBeNull();
+    expect(state.playingFrom).toBeUndefined(); // so keys add it rather than move it
+    expect(state.next()).toBe(true);
+    expect(plays.at(-1)?.id).toBe('c'); // the one after the track left
+    expect(state.playingFrom).toBe('p');
+    reports(c);
+    reports(alt);
+    expect(state.prev()).toBe(true);
+    expect(state.current()).toBe(c); // previous: the track left
+  });
+
+  it('a track picked in Spotify that is in the playlist becomes its entry', () => {
+    const { state, open, reports } = setup();
+    const a = track('a'), b = track('b');
+    open('p', [a, b]);
+    state.play(a, state.shownTracks());
+    reports(a);
+    reports(track('b'));
+    expect(state.current()).toBe(b);
+    expect(state.playingFrom).toBe('p');
+  });
+
+  it('ignores reports about the old track while the one asked for starts', () => {
+    const { state, open, reports } = setup();
+    const a = track('a'), b = track('b');
+    open('p', [a, b]);
+    state.play(a, state.shownTracks());
+    reports(a);
+    state.next();
+    reports(a, true);
+    expect(state.current()).toBe(b);
+  });
+
+  it('stops when a track picked in Spotify ends after the last track of the playlist', () => {
+    const { state, open, plays, reports, ended } = setup();
+    const a = track('a'), b = track('b');
+    open('p', [a, b]);
+    state.play(b, state.shownTracks());
+    reports(b);
+    reports(track('alt'));
+    const before = plays.length;
+    ended();
+    expect(plays.length).toBe(before);
+    expect(state.isPlaying()).toBe(false);
   });
 });
 

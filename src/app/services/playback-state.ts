@@ -180,6 +180,13 @@ export class PlaybackState {
   }
   /** Where the playing track last was in the queue (a hint for telling duplicates apart). */
   private readonly queuePos = signal(-1);
+  /**
+   * The playing track was picked in Spotify (the app, controlling the Setlist device) and isn't in
+   * the queue: keys add it rather than move it, and next/previous go back to the queue at `leftAt`.
+   */
+  private readonly outside = signal(false);
+  /** The queue entry that was playing when Spotify took over (see `outside`). */
+  private leftAt: Track | null = null;
   /** Index of the playing track in the queue, or -1 (e.g. it was taken out of it). */
   readonly queueIndex = computed(() => {
     const cur = this.current();
@@ -203,10 +210,15 @@ export class PlaybackState {
     this.engine.listen(
       s => {
         if (this.unloading) return;
-        // Ignore reports about a track we've since moved off.
-        if (s.trackId !== this.current()?.id) return;
+        const followed = s.trackId !== this.current()?.id;
+        if (followed) {
+          // Still about the track we've just moved off, while the one asked for starts.
+          if (s.waiting) return;
+          this.followSpotify(s.track);
+        }
         this.position.set(Math.floor(s.positionMs / 1000));
         if (this.isPlaying() === s.paused) this.setPlaying(!s.paused);
+        else if (followed) this.savePlayback(); // so a reload comes back to it
       },
       () => this.finished(),
     );
@@ -336,7 +348,7 @@ export class PlaybackState {
     if (this.unloading) return;
     const cur = this.current();
     this.save(cur
-      ? { track: cur, queueSource: this.queueSource(), position: this.position(), playing: this.isPlaying() }
+      ? { track: cur, queueSource: this.playingFrom, position: this.position(), playing: this.isPlaying() }
       : { track: undefined, queueSource: undefined, position: undefined, playing: undefined });
   }
 
@@ -534,8 +546,29 @@ export class PlaybackState {
     this.playEntry(track, position);
   }
 
+  /**
+   * Spotify is playing a track Setlist didn't ask for (picked in the Spotify app): show it as the
+   * playing track. Its queue entry if it is in the queue; otherwise the track itself, outside it.
+   */
+  private followSpotify(track: Track): void {
+    const queue = this.queue();
+    const k = indexOfEntry(queue, track, this.queuePos());
+    if (k >= 0) {
+      this.outside.set(false);
+      this.leftAt = null;
+      this.queuePos.set(k);
+      this.current.set(queue[k]);
+      return;
+    }
+    if (!this.outside()) this.leftAt = this.playingEntry(); // where to come back to
+    this.outside.set(true);
+    this.current.set(track);
+  }
+
   /** Start a queue entry (the queue itself unchanged). */
   private playEntry(track: Track, position: number): void {
+    this.outside.set(false);
+    this.leftAt = null;
     this.current.set(track);
     this.queuePos.set(indexOfEntry(this.queue(), track, -1));
     this.position.set(position);
@@ -548,9 +581,9 @@ export class PlaybackState {
     this.play(track, from, introSkip(track));
   }
 
-  /** The playlist the current track is being played from, if known. */
+  /** The playlist the current track is being played from, if known (not for one picked in Spotify). */
   get playingFrom(): string | undefined {
-    return this.queueSource();
+    return this.outside() ? undefined : this.queueSource();
   }
   /** The same, as a signal for templates. */
   readonly playingFromId = this.queueSource.asReadonly();
@@ -674,7 +707,11 @@ export class PlaybackState {
     const i = this.queueIndex();
     const pos = this.queuePos();
     let n: Track | undefined;
-    if (i < 0 && this.current() && pos >= 0) {
+    const left = this.outside() && this.leftAt ? indexOfEntry(queue, this.leftAt, pos) : -1;
+    if (left >= 0) {
+      // Back from a track picked in Spotify: previous is the one left, next the one after it.
+      n = queue[delta > 0 ? left + 1 : left];
+    } else if (i < 0 && this.current() && pos >= 0) {
       // The playing track was taken out of the queue (e.g. hidden in its playlist): what followed
       // it now sits where it was, and what preceded it is just before.
       n = queue[delta > 0 ? pos : pos - 1];
