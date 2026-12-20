@@ -27,7 +27,10 @@ const CHANGE_NOTICE_MS = 6000;
  */
 const BULK_KEY = 'setlist.bulkLoad';
 
-/** Where a track starts when the user picks or skips to it: a fifth of the way in, past most intros. */
+/**
+ * Where a track starts when the user picks or skips to it, and when it follows one that ended:
+ * a fifth of the way in, past most intros.
+ */
 function introSkip(track: Track): number {
   return Math.floor(track.durationSec * 0.2);
 }
@@ -599,7 +602,7 @@ export class PlaybackState {
   /** A track finished on its own: on to the next, or stop at the end of the queue. */
   private finished(): void {
     const cur = this.current();
-    if (this.step(1) || !cur) return;
+    if (this.step(1) || !cur) return; // the next track starts past its intro too
     this.position.set(cur.durationSec);
     this.setPlaying(false);
   }
@@ -608,8 +611,8 @@ export class PlaybackState {
    * Neighbouring track in the queue: the playlist the current track was started from, in the order
    * it was shown. Never wraps and never leaves that playlist; returns false at either end.
    */
-  next(): boolean { return this.step(1, true); }
-  prev(): boolean { return this.step(-1, true); }
+  next(): boolean { return this.step(1); }
+  prev(): boolean { return this.step(-1); }
 
   seek(sec: number): void {
     this.position.set(sec);
@@ -663,10 +666,10 @@ export class PlaybackState {
   }
 
   /**
-   * Move to the previous/next track in the queue; false if there isn't one. `skipIntro`: start it
-   * a fifth of the way in, as when the user steps (a track that follows one ending starts at 0).
+   * Move to the previous/next track in the queue, starting it a fifth of the way in; false if there
+   * isn't one.
    */
-  private step(delta: number, skipIntro = false): boolean {
+  private step(delta: number): boolean {
     const queue = this.queue();
     const i = this.queueIndex();
     const pos = this.queuePos();
@@ -679,15 +682,15 @@ export class PlaybackState {
       n = queue[i + delta];
     }
     if (n && isPending(n)) {
-      void this.stepToPending(n, skipIntro);
+      void this.stepToPending(n);
       return true;
     }
-    if (n) this.playEntry(n, skipIntro ? introSkip(n) : 0);
+    if (n) this.playEntry(n, introSkip(n));
     return !!n;
   }
 
   /** The next track hasn't loaded yet (a long playlist): fetch it, then play what is in its place. */
-  private async stepToPending(n: Track, skipIntro: boolean): Promise<void> {
+  private async stepToPending(n: Track): Promise<void> {
     const source = this.queueSource();
     const k = this.queue().indexOf(n);
     if (!source || k < 0) return;
@@ -697,7 +700,7 @@ export class PlaybackState {
       if (this.queueSource() !== source) return; // something else started meanwhile
       this.queueBase.set(source === this.selectedId() ? this.shownTracks() : d.tracks);
       const loaded = this.queue()[k];
-      if (loaded && !isPending(loaded)) this.playEntry(loaded, skipIntro ? introSkip(loaded) : 0);
+      if (loaded && !isPending(loaded)) this.playEntry(loaded, introSkip(loaded));
     } catch (err) {
       console.warn('Could not load the next track', err);
       this.toasts.show("Couldn't load the next track", 'edit');
