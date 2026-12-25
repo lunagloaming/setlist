@@ -2,6 +2,7 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
+import { forcedLayout } from '../util/layout';
 import { SPOTIFY_CLIENT_ID, SPOTIFY_REDIRECT_URI, SPOTIFY_SCOPES } from './spotify-config';
 
 const AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
@@ -83,7 +84,8 @@ export const SpotifyAuth = {
   async login(): Promise<void> {
     const verifier = randomString(64);
     const state = randomString(16);
-    sessionStorage.setItem(VERIFIER_KEY, JSON.stringify({ verifier, state }));
+    // The redirect URI must match exactly, so a forced layout (?mobile, ?desktop) waits here for the return.
+    sessionStorage.setItem(VERIFIER_KEY, JSON.stringify({ verifier, state, layout: forcedLayout(location.search) }));
     const challenge = b64url(new Uint8Array(
       await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
     const url = new URL(AUTHORIZE_URL);
@@ -104,9 +106,9 @@ export const SpotifyAuth = {
     const q = new URLSearchParams(location.search);
     if (!q.has('code') && !q.has('error')) return false;
     const pending = JSON.parse(sessionStorage.getItem(VERIFIER_KEY) ?? 'null') as
-      { verifier: string; state: string } | null;
+      { verifier: string; state: string; layout?: string | null } | null;
     sessionStorage.removeItem(VERIFIER_KEY);
-    history.replaceState(null, '', location.pathname);
+    history.replaceState(null, '', location.pathname + (pending?.layout ? `?${pending.layout}` : ''));
     const code = q.get('code');
     if (!code || !pending || q.get('state') !== pending.state) return false;
     const res = await tokenRequest({

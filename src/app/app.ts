@@ -2,13 +2,15 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { PlaybackState } from './services/playback-state';
 import { TrackActions } from './services/track-actions';
 import { ToastHost } from './components/toast-host';
 import { RestorePrompt } from './components/restore-prompt';
 import { Backup } from './services/backup';
+import { LayoutMode } from './services/layout-mode';
 import { CoverMenu } from './components/cover-menu';
+import { Mobile } from './components/mobile/mobile';
 import { PlayerBar } from './components/player-bar';
 import { PlaylistView } from './components/playlist-view';
 import { Sidebar } from './components/sidebar';
@@ -29,16 +31,20 @@ function clampSidebar(px: number): number {
 
 @Component({
   selector: 'app-root',
-  imports: [Sidebar, PlaylistView, PlayerBar, ToastHost, CoverMenu, RestorePrompt],
+  imports: [Mobile, Sidebar, PlaylistView, PlayerBar, ToastHost, CoverMenu, RestorePrompt],
   template: `
-    <app-sidebar />
-    <div class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize library"
-         tabindex="0" title="Drag to resize; double-click to reset"
-         [attr.aria-valuenow]="sidebarWidth()" [attr.aria-valuemin]="minWidth"
-         (pointerdown)="startResize($event)" (keydown)="resizeKey($event)" (dblclick)="setWidth(defaultWidth)"></div>
-    <app-playlist-view />
-    <app-player-bar class="player" />
-    <app-toast-host />
+    @if (mobile()) {
+      <app-mobile />
+    } @else {
+      <app-sidebar />
+      <div class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize library"
+           tabindex="0" title="Drag to resize; double-click to reset"
+           [attr.aria-valuenow]="sidebarWidth()" [attr.aria-valuemin]="minWidth"
+           (pointerdown)="startResize($event)" (keydown)="resizeKey($event)" (dblclick)="setWidth(defaultWidth)"></div>
+      <app-playlist-view />
+      <app-player-bar class="player" />
+      <app-toast-host />
+    }
     <app-cover-menu />
     <app-restore-prompt />
   `,
@@ -46,7 +52,9 @@ function clampSidebar(px: number): number {
   host: {
     '(document:keydown)': 'onKey($event)',
     '(document:click)': 'dropClickFocus($event)',
-    '(window:resize)': 'setWidth(sidebarWidth())',
+    // Fitted to the window, not saved: the width is part of the backup, and turning a phone isn't a choice of one.
+    '(window:resize)': 'setWidth(sidebarWidth(), false)',
+    '[class.mobile]': 'mobile()',
     '[style.--sidebar-width.px]': 'sidebarWidth()',
   },
 })
@@ -54,6 +62,8 @@ export class App {
   private readonly state = inject(PlaybackState);
   private readonly actions = inject(TrackActions);
   private readonly backup = inject(Backup);
+  private readonly layout = inject(LayoutMode).layout;
+  protected readonly mobile = computed(() => this.layout() === 'mobile');
 
   protected readonly minWidth = SIDEBAR_MIN;
   protected readonly defaultWidth = SIDEBAR_DEFAULT;

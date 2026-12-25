@@ -2,7 +2,7 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { inject, Injectable } from '@angular/core';
+import { inject, Injectable, signal } from '@angular/core';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Track } from '../models/track';
 import { API, colorFor, thumbnail } from './spotify-playlists';
@@ -29,6 +29,7 @@ interface SdkState {
 }
 interface SdkPlayer {
   connect(): Promise<boolean>;
+  disconnect(): void;
   addListener(event: string, cb: (arg: any) => void): void;
   pause(): Promise<void>;
   resume(): Promise<void>;
@@ -79,7 +80,14 @@ export class SpotifyPlayer {
   private playSeq = 0;
   /** Settles when the play request in flight (if any) has finished. */
   private playChain: Promise<void> = Promise.resolve();
-  private readonly ready: Promise<string>;
+  private ready: Promise<string>;
+  /** Whether this browser's player can play: shown in the mobile interface's settings. */
+  readonly status = signal<'starting' | 'ready' | 'failed'>('starting');
+  /**
+   * A phone's page has been in the background since a track last started: the system may have cut
+   * its player off from Spotify without the player noticing, and resume() would then do nothing.
+   */
+  private maybeGone = false;
   /** The track the device has loaded (whatever its state), or null. */
   private loadedId: string | null = null;
   private last: EngineState | null = null;
@@ -93,11 +101,49 @@ export class SpotifyPlayer {
   private onEnded: () => void = () => {};
 
   constructor() {
-    this.ready = new Promise<string>((resolve, reject) => {
-      this.startSdk(resolve);
-      setTimeout(() => reject(new Error('The Spotify player did not start')), READY_TIMEOUT_MS);
-    });
+    this.ready = this.whenReady(resolve => this.startSdk(resolve));
     this.ready.catch(err => this.fail(err));
+    if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches) {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') this.maybeGone = true;
+      });
+    }
+  }
+
+  private whenReady(start: (ready: (deviceId: string) => void) => void): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.status.set('failed');
+        reject(new Error('The Spotify player did not start'));
+      }, READY_TIMEOUT_MS);
+      start(id => { clearTimeout(timer); resolve(id); });
+    });
+  }
+
+  /** Spotify no longer knows this browser's player: replace it with a new one (a new device). */
+  private restart(): Promise<string> {
+    const old = this.player;
+    this.player = null; // from here on the old one's reports are ignored
+    this.deviceId = null;
+    this.loadedId = null;
+    this.last = null;
+    this.transferred = false;
+    this.status.set('starting');
+    old?.disconnect();
+    this.ready = this.whenReady(resolve => {
+      if (window.Spotify) this.createPlayer(resolve);
+    });
+    this.ready.catch(() => {}); // whoever asked for the restart reports it
+    return this.ready;
+  }
+
+  /**
+   * Call inside a tap that will play something later (after a request to Spotify, say): phones only
+   * let a page make sound from a tap, and may only connect the player from one.
+   */
+  activate(): void {
+    void this.player?.activateElement().catch(() => {});
+    if (!this.deviceId) void this.player?.connect();
   }
 
   /** `state`: every change the player reports for a track; `ended`: a track finished on its own. */
@@ -106,8 +152,9 @@ export class SpotifyPlayer {
     this.onEnded = ended;
   }
 
+  /** resume() will carry on with this track. If not, play() it. */
   isLoaded(trackId: string): boolean {
-    return this.loadedId === trackId;
+    return this.loadedId === trackId && !this.maybeGone;
   }
 
   /**
@@ -126,7 +173,7 @@ export class SpotifyPlayer {
     try {
       await previous;
       if (seq !== this.playSeq) return; // a later play() replaced this one
-      const deviceId = await this.ready;
+      let deviceId = this.deviceId ?? await this.ready.catch(() => this.restart());
       if (!this.transferred) {
         await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
         this.transferred = true;
@@ -137,7 +184,14 @@ export class SpotifyPlayer {
         await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
         res = await this.api('PUT', `/me/player/play?device_id=${deviceId}`, body);
       }
+      if (res.status === 404) { // it has dropped out of Spotify (a phone does that to pages in the background)
+        deviceId = await this.restart();
+        await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
+        this.transferred = true;
+        res = await this.api('PUT', `/me/player/play?device_id=${deviceId}`, body);
+      }
       if (!res.ok) throw new Error(await describe(res));
+      this.maybeGone = false;
       this.watchStart(trackId);
     } catch (err) {
       if (seq === this.playSeq) this.expecting = null;
@@ -189,30 +243,37 @@ export class SpotifyPlayer {
   }
 
   private startSdk(ready: (deviceId: string) => void): void {
-    window.onSpotifyWebPlaybackSDKReady = () => {
-      const player = new window.Spotify!.Player({
-        name: 'Setlist',
-        getOAuthToken: cb => void this.token().then(cb, () => cb('')),
-      });
-      this.player = player;
-      player.addListener('ready', ({ device_id }) => {
-        this.deviceId = device_id;
-        ready(device_id);
-      });
-      player.addListener('not_ready', () => { this.deviceId = null; this.transferred = false; });
-      player.addListener('player_state_changed', (s: SdkState | null) => this.handleState(s));
-      player.addListener('initialization_error', ({ message }) => this.fail(new Error(`Playback isn't supported in this browser (${message})`)));
-      player.addListener('authentication_error', ({ message }) => this.fail(new Error(`Spotify sign-in problem: ${message}`)));
-      player.addListener('account_error', () => this.fail(new Error('Spotify Premium is required for playback')));
-      player.addListener('playback_error', ({ message }) => this.fail(new Error(message)));
-      player.addListener('autoplay_failed', () => this.toasts.show('The browser blocked autoplay; press play to continue', 'autoplay'));
-      void player.connect();
-    };
+    window.onSpotifyWebPlaybackSDKReady = () => this.createPlayer(ready);
     const script = document.createElement('script');
     script.src = SDK_URL;
     script.async = true;
     script.onerror = () => this.fail(new Error("Couldn't load the Spotify player"));
     document.head.appendChild(script);
+  }
+
+  private createPlayer(ready: (deviceId: string) => void): void {
+    const player = new window.Spotify!.Player({
+      name: 'Setlist',
+      getOAuthToken: cb => void this.token().then(cb, () => cb('')),
+    });
+    this.player = player;
+    // A player that has been replaced (see restart) may still report as it goes: ignore it.
+    const on = (event: string, cb: (arg: any) => void) =>
+      player.addListener(event, arg => { if (this.player === player) cb(arg); });
+    const broken = (message: string) => { this.status.set('failed'); this.fail(new Error(message)); };
+    on('ready', ({ device_id }) => {
+      this.deviceId = device_id;
+      this.status.set('ready');
+      ready(device_id);
+    });
+    on('not_ready', () => { this.deviceId = null; this.transferred = false; this.status.set('starting'); });
+    on('player_state_changed', (s: SdkState | null) => this.handleState(s));
+    on('initialization_error', ({ message }) => broken(`Playback isn't supported in this browser (${message})`));
+    on('authentication_error', ({ message }) => broken(`Spotify sign-in problem: ${message}`));
+    on('account_error', () => broken('Spotify Premium is required for playback'));
+    on('playback_error', ({ message }) => this.fail(new Error(message)));
+    on('autoplay_failed', () => this.toasts.show('The browser blocked autoplay; press play to continue', 'autoplay'));
+    void player.connect();
   }
 
   private handleState(s: SdkState | null): void {

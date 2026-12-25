@@ -11,6 +11,8 @@
   padding: 8px 8px 0;
   box-sizing: border-box;
 }
+// The mobile interface has the window to itself (dvh: without the browser's bars that come and go).
+:host(.mobile) { display: block; height: 100dvh; padding: 0; }
 .player { grid-column: 1 / -1; }
 
 .splitter {
@@ -29,4 +31,11 @@
   }
   &:hover::after, &:focus-visible::after { background: var(--line-2); }
   &:active::after { background: var(--accent); }
+}
+// iPads (only iOS and iPadOS have touch-callout; the size leaves out iPhones): the system draws a fade over
+// the top of the page. 20px clears it: measured on iPadOS 27 in https://github.com/autobrr/qui/pull/4261
+@supports (-webkit-touch-callout: none) {
+  @media (min-width: 600px) and (min-height: 500px) {
+    :host, :host(.mobile) { padding-top: 20px; }
+  }
 }

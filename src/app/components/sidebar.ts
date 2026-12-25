@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { CdkDrag, CdkDragDrop, CdkDragHandle, CdkDropList, moveItemInArray } from '@angular/cdk/drag-drop';
-import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, input, output, signal } from '@angular/core';
 import { PlaybackState } from '../services/playback-state';
 import { MusicLibrary } from '../services/music-library';
 import { matchesFilter } from '../util/format';
@@ -31,7 +31,7 @@ import { Backup } from '../services/backup';
             }
             <app-playlist-row [playlist]="p" [number]="i + 1" [durationSec]="library.durations().get(p.id) ?? 0"
               [action]="editing() ? 'remove' : null" (actionClick)="unfavourite(p.id)"
-              [class.selected]="state.selectedId() === p.id" (click)="state.select(p.id)"
+              [class.selected]="state.selectedId() === p.id" (click)="choose(p.id)"
               appInView (inViewChange)="seen(p.id, $event)" />
           </div>
         }
@@ -54,7 +54,7 @@ import { Backup } from '../services/backup';
         @for (p of filtered(); track p.id) {
           <app-playlist-row [playlist]="p" [durationSec]="library.durations().get(p.id) ?? 0"
             [action]="editing() && !isFavourite(p.id) ? 'add' : null" (actionClick)="favourite(p.id)"
-            [class.selected]="state.selectedId() === p.id" (click)="state.select(p.id)"
+            [class.selected]="state.selectedId() === p.id" (click)="choose(p.id)"
               appInView (inViewChange)="seen(p.id, $event)" />
         } @empty {
           <p class="none">No playlists match.</p>
@@ -140,9 +140,16 @@ import { Backup } from '../services/backup';
     .combo .menu button:hover, .combo .menu button:focus-visible { background: var(--selected); outline: none; }
     .combo .menu .kbd { float: right; margin-left: 16px; color: var(--muted); font-size: 11px; }
     .combo .menu .sep { border-top: 1px solid var(--line); border-radius: 0 0 4px 4px; margin-top: 4px; }
+    /* In the mobile interface: sized for fingers (and 16px text, or iOS zooms in on the search box). */
+    :host(.touch) input { font-size: 16px; }
+    :host(.touch) .edit { font-size: 15px; padding: 8px 0 8px 24px; }
+    :host(.touch) .grip { width: 36px; line-height: 44px; font-size: 20px; }
+    :host(.touch) .clear { width: 36px; height: 36px; }
+    :host(.touch) .combo > button { padding: 10px 14px; }
     .last { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   `,
   host: {
+    '[class.touch]': 'touch()',
     '(document:click)': 'closeBackupMenu($event)',
     '(document:keydown.escape)': 'backupMenu.set(false)',
   },
@@ -151,6 +158,15 @@ export class Sidebar {
   protected readonly library = inject(MusicLibrary);
   protected readonly state = inject(PlaybackState);
   protected readonly filter = signal('');
+  /** The mobile interface's slide-in sidebar: choosing a playlist is left to it (see `chosen`). */
+  readonly touch = input(false);
+  /** With `touch`: a playlist was tapped (not while editing, when a tap that just misses a button means nothing). */
+  readonly chosen = output<string>();
+
+  protected choose(id: string): void {
+    if (!this.touch()) void this.state.select(id);
+    else if (!this.editing()) this.chosen.emit(id);
+  }
 
   /** × or Esc: empty the search and leave the box, so the playback keys work again. */
   protected clearSearch(box: HTMLInputElement, e?: Event): void {

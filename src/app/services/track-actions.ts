@@ -51,7 +51,7 @@ function loadUndo(): Action[] {
  * The last UNDO_DEPTH actions are kept in localStorage so they can still be undone after a reload.
  * Added at the end of the target, or at its place in the order of an emotionified target; always
  * add before remove so a failure can never lose a track.
- * Operations run one at a time, in the order requested.
+ * Operations run one at a time, in the order requested; send, delete and undo resolve when theirs is done.
  */
 @Injectable({ providedIn: 'root' })
 export class TrackActions {
@@ -67,25 +67,28 @@ export class TrackActions {
    * Favourite number `n` (1-based, as on its badge): copy (shift) or move the playing track there.
    * A track that didn't come from a playlist (e.g. picked in Spotify) is added: there's nothing to move it out of.
    */
-  send(n: number, copy: boolean): void {
+  send(n: number, copy: boolean): Promise<void> {
     // What the key means is fixed when it is pressed: the favourite numbered n and the track playing
     // now, even if earlier actions are still running or playback moves on before this one's turn.
     const target = this.library.targets()[n - 1];
-    if (!target) return void this.toasts.show(`There is no favourite ${n}`, 'edit');
+    if (!target) {
+      this.toasts.show(`There is no favourite ${n}`, 'edit');
+      return Promise.resolve();
+    }
     const track = this.state.current();
     const sourceId = this.state.playingFrom;
-    this.enqueue(() => this.doSend(target, track, sourceId, copy));
+    return this.enqueue(() => this.doSend(target, track, sourceId, copy));
   }
 
   /** Delete key: take the playing track out of the playlist it is playing from. */
-  delete(): void {
+  delete(): Promise<void> {
     const track = this.state.current();
     const sourceId = this.state.playingFrom;
-    this.enqueue(() => this.doDelete(track, sourceId));
+    return this.enqueue(() => this.doDelete(track, sourceId));
   }
 
-  undo(): void {
-    this.enqueue(() => this.doUndo());
+  undo(): Promise<void> {
+    return this.enqueue(() => this.doUndo());
   }
 
   /** Record a finished action (dropping the oldest beyond the depth limit) and persist the history. */
@@ -101,8 +104,9 @@ export class TrackActions {
     } catch { /* storage full or disabled: undo just won't survive a reload */ }
   }
 
-  private enqueue(job: () => Promise<void>): void {
-    this.chain = this.chain.then(job).catch(err => this.fail(err));
+  /** Run a job after the ones before it; resolves once it is done, also if it failed (which is reported). */
+  private enqueue(job: () => Promise<void>): Promise<void> {
+    return (this.chain = this.chain.then(job).catch(err => this.fail(err)));
   }
 
   private fail(err: unknown): void {
