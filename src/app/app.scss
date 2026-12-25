@@ -32,3 +32,10 @@
   &:hover::after, &:focus-visible::after { background: var(--line-2); }
   &:active::after { background: var(--accent); }
 }
+// iPads (only iOS and iPadOS have touch-callout; the size leaves out iPhones): the system draws a fade over
+// the top of the page. 20px clears it: measured on iPadOS 27 in https://github.com/autobrr/qui/pull/4261
+@supports (-webkit-touch-callout: none) {
+  @media (min-width: 600px) and (min-height: 500px) {
+    :host, :host(.mobile) { padding-top: 20px; }
+  }
+}
