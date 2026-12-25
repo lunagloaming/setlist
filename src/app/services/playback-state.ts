@@ -604,6 +604,44 @@ export class PlaybackState {
     await this.reload(id);
   }
 
+  /** Bumped by every startPlaylist(): only the latest one asked for starts. */
+  private startSeq = 0;
+
+  /**
+   * Open a playlist and play it from its first track (in the sort in effect), or, if it is the one
+   * playing already, carry on where it is; `restart` starts that one from the top too. For the
+   * mobile interface, where choosing a playlist plays it: there is no table to pick a track from.
+   */
+  async startPlaylist(id: string, restart = false): Promise<void> {
+    const seq = ++this.startSeq;
+    if (!restart && this.current() && this.playingFrom === id) {
+      if (!this.isPlaying()) this.resumePlayback();
+      return;
+    }
+    if (this.selectedId() !== id || !this.selected()?.tracks.length) void this.select(id);
+    const first = async () => {
+      const tracks = (await this.library.getPlaylist(id)).tracks;
+      const sort = this.sortFor(id);
+      if (sort) await this.library.loadCachedFeatures(tracks.map(t => t.id));
+      return { tracks, track: sortTracks(tracks, sort, this.sortValues())[0] as Track | undefined };
+    };
+    try {
+      let top = await first();
+      if (top.track && isPending(top.track)) { // a long playlist: its first page hasn't loaded yet
+        await this.library.want(id, [top.track]);
+        top = await first();
+      }
+      if (seq !== this.startSeq) return;
+      if (!top.track || isPending(top.track)) return void this.toasts.show('There is nothing to play in this playlist', 'edit');
+      this.queueSource.set(id);
+      this.queueBase.set(top.tracks);
+      this.playEntry(top.track, 0);
+    } catch (err) {
+      console.warn('Could not start the playlist', err);
+      if (seq === this.startSeq) this.toasts.show(`Couldn't load this playlist: ${err instanceof Error ? err.message : String(err)}`, 'edit', 8000);
+    }
+  }
+
   /** Start the open playlist from the top of what is displayed. */
   playFirst(): void {
     const first = (this.displayed ?? this.shownTracks())[0];

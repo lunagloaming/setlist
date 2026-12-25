@@ -37,6 +37,7 @@ import { CoverMenuState } from './cover-menu';
       line-height: 1; cursor: pointer; padding: 0; }
     .act.remove { background: #d32f2f; }
     .act.add { background: #2e9e48; }
+    :host-context(.touch) .act { width: 36px; height: 36px; font-size: 22px; }
     .act:hover { filter: brightness(1.2); }
     :host { display: flex; gap: 12px; align-items: center; padding: 5px 8px; border-radius: 8px; cursor: pointer; }
     :host(:hover) { background: var(--hover); }

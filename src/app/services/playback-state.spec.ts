@@ -245,3 +245,51 @@ describe('PlaybackState with tracks still to load', () => {
     expect(plays.at(-1)?.id).toBe('b');
   });
 });
+
+describe('PlaybackState startPlaylist', () => {
+  const list = (id: string, tracks: Track[]) => ({ id, name: id, owner: '', color: '#000', trackIds: [], tracks, durationSec: 0 }) as PlaylistDetail;
+
+  it('plays from the first track in the sort in effect, and next follows', async () => {
+    const { state, plays, library } = setup();
+    library.getPlaylist = (async () => list('p', [track('1', 'b'), track('2', 'a'), track('3', 'c')])) as never;
+    state.cycleSort('title');
+    await state.startPlaylist('p');
+    expect(plays).toEqual([{ id: '2', posMs: 0 }]);
+    expect(state.playingFrom).toBe('p');
+    state.next();
+    expect(state.current()?.id).toBe('1');
+  });
+
+  it('fetches the first track of a long playlist before playing it', async () => {
+    const { state, plays, library } = setup();
+    const grey = pendingTrack();
+    let tracks = [grey, pendingTrack()];
+    library.getPlaylist = (async () => list('p', tracks)) as never;
+    library.want = async (_id, entries) => { expect(entries).toEqual([grey]); tracks = [track('1'), tracks[1]]; };
+    await state.startPlaylist('p');
+    expect(plays.map(p => p.id)).toEqual(['1']);
+  });
+
+  it('carries on with the playlist already playing, or restarts it when asked', async () => {
+    const { state, plays, library } = setup();
+    library.getPlaylist = (async () => list('p', [track('1'), track('2')])) as never;
+    await state.startPlaylist('p');
+    state.next();
+    state.toggle();
+    await state.startPlaylist('p');
+    expect(state.isPlaying()).toBe(true);
+    expect(plays.at(-1)).toEqual({ id: '2', posMs: 20_000 });
+    await state.startPlaylist('p', true);
+    expect(plays.at(-1)).toEqual({ id: '1', posMs: 0 });
+  });
+
+  it('starts only the last of two playlists chosen in quick succession', async () => {
+    const { state, plays, library } = setup();
+    library.getPlaylist = (async (id: string) => {
+      await new Promise(r => setTimeout(r, id === 'slow' ? 20 : 1));
+      return list(id, [track(`${id}1`)]);
+    }) as never;
+    await Promise.all([state.startPlaylist('slow'), state.startPlaylist('fast')]);
+    expect(plays.map(p => p.id)).toEqual(['fast1']);
+  });
+});

@@ -47,6 +47,34 @@ checks your whole library for changes. A thin bar along the top of the sidebar s
 list of playlists, then the tracks of any that changed. It fades away when the check is done. Each time you open a playlist,
 Setlist checks with Spotify whether it has changed since it was cached, and reloads it if so.
 
+### On a phone
+
+When the window is taller than it is wide, Setlist shows its mobile interface; when it is wider, the desktop one
+described in the rest of this guide. Turning a phone switches between them, and the music plays on. To choose one
+yourself, add `?mobile` or `?desktop` to the address.
+
+From top to bottom, the mobile interface has:
+
+- **The current playlist**: its cover, name, track count, running time and owner. **☰** beside it slides in the sidebar,
+  the same one as on the desktop: tap a playlist to play it from its first track, or to carry on if it is the one
+  playing. The button at the right opens the settings.
+- **The track's artwork**. Swipe it left for the next track, right for the previous one. Messages appear over it. A
+  track you picked in a Spotify app has a grey ring.
+- **The playback buttons**: previous, back 20%, play or pause, forward 20% and next. Hold previous to start the playlist
+  again from its first track.
+- **Undo** and **Delete**, the same as `Ctrl` + `Z` and `Delete`.
+- **Your favourites**, six at a time, each with its track count (bottom left) and running time (bottom right). **Tap** one
+  to move the playing track there, or **hold** it until it shows a **+** to copy. Swipe sideways for the next six. All
+  your favourites are here, not just the first nine.
+
+In the settings you can choose whether a move turns back to the first six favourites, and whether the time left is shown
+instead of the track's length. On an iPhone or iPad you can also turn off showing the track on the lock screen, which
+works by playing a sound too quiet to hear alongside the music. These settings stay on the device and aren't backed up.
+
+Favourites are kept in each browser, so a new phone starts without any. If you have a cloud backup, Setlist offers to
+restore it shortly after you sign in. The track table, sorting, columns and Emotionify are only in the desktop interface;
+a sort you chose there still decides the order in which tracks play.
+
 ### Playing music
 
 - Double-click a track to play it. It starts a fifth of the way in, which skips most intros. So does a track you skip to
@@ -271,7 +299,7 @@ than `http://127.0.0.1:4200/`, register that address as a Redirect URI in the Sp
 
 ### Project layout
 
-- `src/app/components/`: the UI (sidebar, playlist view, track table, player bar, toasts).
+- `src/app/components/`: the UI (sidebar, playlist view, track table, player bar, toasts); `mobile/` is the mobile interface.
 - `src/app/services/`: playback state, the Spotify player, library access, copy/move/undo and caching.
 - `src/app/workers/`: web workers that load playlists, tracks and audio features in the background.
 - `src/app/auth/`: Spotify sign-in and its configuration.
