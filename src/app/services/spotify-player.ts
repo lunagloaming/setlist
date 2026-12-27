@@ -50,6 +50,11 @@ const START_TIMEOUT_MS = 4_000;
 /** When Spotify rate-limits a request, wait and retry if it asks for at most this long. */
 const MAX_RATE_LIMIT_WAIT_SEC = 10;
 const MAX_RATE_LIMIT_RETRIES = 3;
+/**
+ * The SDK says a new player is ready a little before Spotify's Web API knows its device, which until
+ * then answers 404. How long to wait before each further try on a device that hasn't played yet.
+ */
+const NEW_DEVICE_WAITS_MS = [500, 1000, 2000, 4000];
 
 /** What the player reports about the track it has loaded. */
 export interface EngineState {
@@ -76,6 +81,8 @@ export class SpotifyPlayer {
   private player: SdkPlayer | null = null;
   private deviceId: string | null = null;
   private transferred = false;
+  /** Spotify has accepted a play on this device, so a 404 now means it is gone, not that it is new. */
+  private proven = false;
   /** Bumped by every play(); a play that is overtaken while waiting its turn is dropped. */
   private playSeq = 0;
   /** Settles when the play request in flight (if any) has finished. */
@@ -128,6 +135,7 @@ export class SpotifyPlayer {
     this.loadedId = null;
     this.last = null;
     this.transferred = false;
+    this.proven = false;
     this.status.set('starting');
     old?.disconnect();
     this.ready = this.whenReady(resolve => {
@@ -173,24 +181,14 @@ export class SpotifyPlayer {
     try {
       await previous;
       if (seq !== this.playSeq) return; // a later play() replaced this one
-      let deviceId = this.deviceId ?? await this.ready.catch(() => this.restart());
-      if (!this.transferred) {
-        await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
-        this.transferred = true;
+      const latest = () => seq === this.playSeq;
+      let res = await this.playOn(this.deviceId ?? await this.ready.catch(() => this.restart()), trackId, positionMs, latest);
+      if (res?.status === 404) { // it has dropped out of Spotify (a phone does that to pages in the background)
+        res = await this.playOn(await this.restart(), trackId, positionMs, latest);
       }
-      const body = { uris: [`spotify:track:${trackId}`], position_ms: Math.max(0, Math.round(positionMs)) };
-      let res = await this.api('PUT', `/me/player/play?device_id=${deviceId}`, body);
-      if (res.status === 404) { // the device was not known to Spotify yet: transfer, then retry once
-        await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
-        res = await this.api('PUT', `/me/player/play?device_id=${deviceId}`, body);
-      }
-      if (res.status === 404) { // it has dropped out of Spotify (a phone does that to pages in the background)
-        deviceId = await this.restart();
-        await this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
-        this.transferred = true;
-        res = await this.api('PUT', `/me/player/play?device_id=${deviceId}`, body);
-      }
+      if (!res) return; // a later play() replaced this one
       if (!res.ok) throw new Error(await describe(res));
+      this.proven = true;
       this.maybeGone = false;
       this.watchStart(trackId);
     } catch (err) {
@@ -199,6 +197,30 @@ export class SpotifyPlayer {
     } finally {
       finished();
     }
+  }
+
+  /**
+   * Ask Spotify to play on a device. While it doesn't know the device (404), transfer to it and try
+   * again: once if it has played before, else for a while, as it may only just have been made.
+   * Null if, while waiting, this play was replaced by a later one.
+   */
+  private async playOn(deviceId: string, trackId: string, positionMs: number, latest: () => boolean): Promise<Response | null> {
+    const transfer = () => this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
+    const play = () => this.api('PUT', `/me/player/play?device_id=${deviceId}`,
+      { uris: [`spotify:track:${trackId}`], position_ms: Math.max(0, Math.round(positionMs)) });
+    if (!this.transferred) {
+      await transfer();
+      this.transferred = true;
+    }
+    let res = await play();
+    for (const wait of this.proven ? [0] : NEW_DEVICE_WAITS_MS) {
+      if (res.status !== 404) break;
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      if (!latest()) return null;
+      await transfer();
+      res = await play();
+    }
+    return res;
   }
 
   /**
@@ -266,7 +288,7 @@ export class SpotifyPlayer {
       this.status.set('ready');
       ready(device_id);
     });
-    on('not_ready', () => { this.deviceId = null; this.transferred = false; this.status.set('starting'); });
+    on('not_ready', () => { this.deviceId = null; this.transferred = false; this.proven = false; this.status.set('starting'); });
     on('player_state_changed', (s: SdkState | null) => this.handleState(s));
     on('initialization_error', ({ message }) => broken(`Playback isn't supported in this browser (${message})`));
     on('authentication_error', ({ message }) => broken(`Spotify sign-in problem: ${message}`));

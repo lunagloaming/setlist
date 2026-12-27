@@ -24,6 +24,7 @@ describe('SpotifyPlayer', () => {
   let playedOn: string[];
 
   beforeEach(() => {
+    vi.useFakeTimers();
     FakePlayer.made = [];
     playedOn = [];
     localStorage.setItem('setlist.spotify.token', JSON.stringify({ accessToken: 't', expiresAt: Date.now() + 3_600_000 }));
@@ -36,6 +37,7 @@ describe('SpotifyPlayer', () => {
     window.Spotify = { Player: FakePlayer as never };
   });
   afterEach(() => {
+    vi.useRealTimers();
     globalThis.fetch = realFetch;
     delete window.Spotify;
     localStorage.clear();
@@ -58,9 +60,12 @@ describe('SpotifyPlayer', () => {
   });
 
   it('starts a new player and plays there when Spotify has forgotten the first', async () => {
-    known = ['device2'];
+    known = ['device1'];
     const player = start();
     await player.play('x', 0);
+    known = ['device2'];
+    playedOn = [];
+    await player.play('y', 0); // no waiting: a device that has played isn't a new one
     expect(playedOn).toEqual(['device1', 'device1', 'device2']);
     expect(FakePlayer.made[0].disconnected).toBe(true);
 
@@ -69,9 +74,34 @@ describe('SpotifyPlayer', () => {
     expect(player.status()).toBe('ready');
   });
 
+  it('waits for Spotify to learn of a new device, keeping its player', async () => {
+    known = [];
+    const player = start();
+    const played = player.play('x', 0);
+    setTimeout(() => (known = ['device1']), 2000);
+    await vi.advanceTimersByTimeAsync(3500);
+    await played;
+    expect(playedOn).toEqual(['device1', 'device1', 'device1', 'device1']);
+    expect(FakePlayer.made.length).toBe(1);
+  });
+
+  it('drops a play that is replaced while waiting for a new device', async () => {
+    known = [];
+    const player = start();
+    const first = player.play('x', 0);
+    await vi.advanceTimersByTimeAsync(100);
+    known = ['device1'];
+    const second = player.play('y', 0);
+    await vi.advanceTimersByTimeAsync(500);
+    await Promise.all([first, second]);
+    expect(playedOn).toEqual(['device1', 'device1']); // x refused, then y
+  });
+
   it('gives up with an error if the new player is refused too', async () => {
     known = [];
-    await expect(start().play('x', 0)).rejects.toThrow('404');
+    const refused = expect(start().play('x', 0)).rejects.toThrow('404');
+    await vi.advanceTimersByTimeAsync(20_000);
+    await refused;
     expect(FakePlayer.made.length).toBe(2);
   });
 });
