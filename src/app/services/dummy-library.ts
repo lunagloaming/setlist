@@ -7,7 +7,7 @@ import { SOURCES, TARGETS, TRACK_POOL } from '../data/dummy-data';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { Track } from '../models/track';
 import { MusicLibrary } from './music-library';
-import { TrackFeatures } from './spotify-playlists';
+import { colorFor, TrackFeatures } from './spotify-playlists';
 
 @Injectable()
 export class DummyLibrary extends MusicLibrary {
@@ -42,6 +42,14 @@ export class DummyLibrary extends MusicLibrary {
   async appendTrack(): Promise<number> { throw new Error('Editing playlists is not supported here'); }
   async insertTrack(): Promise<void> { throw new Error('Editing playlists is not supported here'); }
   async removeTrack(): Promise<never> { throw new Error('Editing playlists is not supported here'); }
+
+  async createPlaylist(name: string): Promise<Playlist> {
+    const id = `new${this.all.length}`;
+    const p: Playlist = { id, name, owner: 'You', color: colorFor(id), trackIds: [] };
+    this.all.push(p);
+    this.byId.set(id, p);
+    return p;
+  }
 
   setVisible(): void {}
 

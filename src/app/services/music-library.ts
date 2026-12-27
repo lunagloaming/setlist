@@ -122,6 +122,8 @@ export abstract class MusicLibrary {
   }
   /** Forget every track hidden in this playlist, so it shows as Spotify has it. */
   resetHidden(_playlistId: string): void {}
+  /** Create an empty playlist of the user's own. It isn't a favourite yet. */
+  abstract createPlaylist(name: string): Promise<Playlist>;
   /** Replace the ordered favourites list with these playlist ids. */
   abstract setFavourites(ids: string[]): void;
 }

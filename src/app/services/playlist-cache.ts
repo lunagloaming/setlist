@@ -31,6 +31,15 @@ export class PlaylistCache {
     return rows.sort((a, b) => a.position - b.position);
   }
 
+  /** Add a new playlist ahead of the others, as Spotify lists it. */
+  async add(id: string, snapshotId: string, playlist: Playlist): Promise<void> {
+    const tx = this.db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const rows = await wrap(store.getAll() as IDBRequest<CachedPlaylist[]>);
+    store.put({ id, snapshotId, playlist, position: rows.reduce((min, r) => Math.min(min, r.position), 1) - 1 });
+    await done(tx);
+  }
+
   /** Update one playlist's snapshot and details in place, keeping its position. No-op if absent. */
   async update(id: string, snapshotId: string, playlist: Playlist): Promise<void> {
     const tx = this.db.transaction(STORE, 'readwrite');

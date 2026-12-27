@@ -192,15 +192,21 @@ export class SpotifyLibrary extends MusicLibrary {
   private readonly inFlight = signal(0);
   readonly busy = computed(() => this.inFlight() > 0);
 
+  /** The playlist list as Spotify has it is in (or couldn't be fetched). */
+  private readonly listed: Promise<void>;
+
   constructor() {
     super();
     TrackStore.requestPersistence();
     // Favourites changed in another Setlist tab or window: follow them, so the number keys here
     // mean the same playlists as the list on screen there.
     addEventListener('storage', e => {
-      if (e.key === FAVOURITES_KEY) this.favouriteIds.set(loadFavourites());
+      if (e.key !== FAVOURITES_KEY) return;
+      this.favouriteIds.set(loadFavourites());
+      void this.adoptNew().catch(err => console.warn('Could not read new playlists', err));
     });
-    this.loadPlaylists().catch(err => console.warn('Could not refresh playlists', err));
+    this.listed = this.loadPlaylists();
+    this.listed.catch(err => console.warn('Could not refresh playlists', err));
   }
 
   setVisible(ids: string[]): void {
@@ -299,6 +305,36 @@ export class SpotifyLibrary extends MusicLibrary {
       else this.noFeatures.add(r.id);
     }
     this.features.set(next);
+  }
+
+  async createPlaylist(name: string): Promise<Playlist> {
+    // A list still on its way from Spotify, asked for before this playlist existed, would drop it again.
+    await this.listed.catch(err => { if (!this.all().length) throw err; });
+    const created = await this.get<ApiPlaylist>(`${API}/me/playlists`, { method: 'POST', body: { name, public: false } });
+    const [{ id, snapshotId, playlist }] = toCached({ items: [created], next: null }, new Set());
+    this.addToList(id, snapshotId, playlist);
+    this.hold(id, snapshotId, Promise.resolve({ tracks: [], save: true }));
+    // Saved before it can become a favourite: other tabs look for it there (see adoptNew).
+    await PlaylistCache.open()
+      .then(c => c?.add(id, snapshotId, playlist))
+      .catch(err => console.warn('Playlist cache write failed', err));
+    return playlist;
+  }
+
+  private addToList(id: string, snapshotId: string, playlist: Playlist): void {
+    this.snapshots.set(id, snapshotId);
+    this.all.update(l => [playlist, ...l]);
+  }
+
+  /** Favourites not in our list may have been created in another tab, which saved them: add those. */
+  private async adoptNew(): Promise<void> {
+    const unknown = () => this.favouriteIds().filter(id => !this.snapshots.has(id));
+    if (!unknown().length) return;
+    const saved = new Map((await (await PlaylistCache.open())?.all() ?? []).map(c => [c.id, c]));
+    for (const id of unknown()) {
+      const c = saved.get(id);
+      if (c) this.addToList(id, c.snapshotId, c.playlist);
+    }
   }
 
   setFavourites(ids: string[]): void {

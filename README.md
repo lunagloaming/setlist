@@ -105,6 +105,9 @@ Click **edit** in the Favourites header. In this mode you can:
 A favourite's position decides its number key, so the first favourite is `1`, the second is `2`, and so on, up to
 nine. Click **done** when finished. Your changes are saved as you make them.
 
+Click **new** in the Library header to create a playlist: type its name, and Setlist creates it on Spotify (private) and
+makes it favourite `7`. The favourites from there on move down by one. With fewer than six favourites, it becomes the last.
+
 ### Sorting and track details
 
 Click a column heading to sort by it. Clicking again reverses the order, and a third click returns to the

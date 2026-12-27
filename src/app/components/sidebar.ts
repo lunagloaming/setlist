@@ -12,6 +12,10 @@ import { InView } from './in-view';
 import { PlaylistRow } from './playlist-row';
 import { ProgressBar } from './progress-bar';
 import { Backup } from '../services/backup';
+import { Toasts } from '../services/toasts';
+
+/** Where a new playlist goes among the favourites (from 0): number 7, just after the first six. */
+const NEW_FAVOURITE_AT = 6;
 
 @Component({
   selector: 'app-sidebar',
@@ -41,6 +45,8 @@ import { Backup } from '../services/backup';
       <header class="lib-head">
         <span>LIBRARY</span>
         @if (library.busy()) { <span class="spinner" role="status" aria-label="Loading playlists"></span> }
+        <button class="new" aria-label="New playlist" title="Create a playlist, as favourite 7" [disabled]="creating()"
+          (click)="create()">new</button>
       </header>
       <div class="search">
         <input #search type="search" placeholder="Search playlists" aria-label="Search playlists" [value]="filter()"
@@ -102,9 +108,11 @@ import { Backup } from '../services/backup';
     .cdk-drag-animating, .fav.cdk-drop-list-dragging { transition: transform 150ms ease; }
     .cdk-drop-list-dragging .fav:not(.cdk-drag-placeholder) { transition: transform 150ms ease; }
     .fav-head { display: flex; justify-content: space-between; align-items: center; }
-    .edit { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; font-size: 12px;
+    .edit, .new { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; font-size: 12px;
       font-weight: 400; letter-spacing: 0; color: var(--text-2); }
-    .edit:hover { color: var(--accent); }
+    .edit:hover, .new:hover:not(:disabled) { color: var(--accent); }
+    .new { margin-left: auto; }
+    .new:disabled { color: var(--muted); cursor: default; }
     .sources { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line);
       padding-top: 12px; }
     header { font-size: 11px; letter-spacing: .1em; font-weight: 700; padding: 0 8px 10px; }
@@ -142,7 +150,7 @@ import { Backup } from '../services/backup';
     .combo .menu .sep { border-top: 1px solid var(--line); border-radius: 0 0 4px 4px; margin-top: 4px; }
     /* In the mobile interface: sized for fingers (and 16px text, or iOS zooms in on the search box). */
     :host(.touch) input { font-size: 16px; }
-    :host(.touch) .edit { font-size: 15px; padding: 8px 0 8px 24px; }
+    :host(.touch) .edit, :host(.touch) .new { font-size: 15px; padding: 8px 0 8px 24px; }
     :host(.touch) .grip { width: 36px; line-height: 44px; font-size: 20px; }
     :host(.touch) .clear { width: 36px; height: 36px; }
     :host(.touch) .combo > button { padding: 10px 14px; }
@@ -240,6 +248,30 @@ export class Sidebar {
   protected done(): void {
     this.draft.set(null);
     this.editing.set(false);
+  }
+
+  private readonly toasts = inject(Toasts);
+  /** A new playlist is on its way to Spotify. */
+  protected readonly creating = signal(false);
+
+  /** Ask for a name, create the playlist, and make it favourite 7 (or the last, if there are fewer than six). */
+  protected async create(): Promise<void> {
+    const name = prompt('Name of the new playlist:')?.trim();
+    if (!name) return;
+    this.creating.set(true);
+    try {
+      const { id } = await this.library.createPlaylist(name);
+      // As they are now: they may have changed while Spotify was busy.
+      const next = this.draft() ?? this.library.targets().map(p => p.id);
+      const ids = [...next.slice(0, NEW_FAVOURITE_AT), id, ...next.slice(NEW_FAVOURITE_AT)];
+      if (this.draft()) this.draft.set(ids);
+      this.library.setFavourites(ids);
+    } catch (err) {
+      console.warn('Could not create the playlist', err);
+      this.toasts.show(`Couldn't create “${name}” on Spotify`);
+    } finally {
+      this.creating.set(false);
+    }
   }
 
   /** Every change is saved as it is made, so a refresh in the middle of editing loses nothing. */
