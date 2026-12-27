@@ -10,6 +10,7 @@ import { Sidebar } from './components/sidebar';
 import { appConfig } from './app.config';
 import { MusicLibrary } from './services/music-library';
 import { DummyLibrary } from './services/dummy-library';
+import { TrackActions } from './services/track-actions';
 
 describe('App', () => {
   beforeEach(async () => {
@@ -46,6 +47,20 @@ describe('App', () => {
     expect(el.querySelector('.edit')?.textContent?.trim()).toBe('edit');
     expect(el.querySelectorAll('.act').length).toBe(0);
     expect(count()).toBe(6);
+  });
+
+  it('deletes the playing track on Delete or Backspace, but not while typing', async () => {
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    const el = fixture.nativeElement as HTMLElement;
+    document.body.append(el); // so key presses reach the document and window
+    const del = vi.spyOn(TestBed.inject(TrackActions), 'delete').mockResolvedValue();
+    const press = (on: Element, key: string) => on.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    press(el, 'Delete');
+    press(el, 'Backspace');
+    expect(del).toHaveBeenCalledTimes(2);
+    press(el.querySelector('input')!, 'Backspace');
+    expect(del).toHaveBeenCalledTimes(2);
   });
 
   it('lists the library latest-modified first', async () => {

@@ -146,7 +146,7 @@ mouse doesn't keep the keyboard focus, so `Space` always plays or pauses rather 
 | `Shift` + `←` / `→` | Rewind or fast-forward by 10 seconds |
 | `1`–`9` | **Move** the playing track to that favourite |
 | `Shift` + `1`–`9` | **Copy** the playing track to that favourite |
-| `Delete` | **Delete** the playing track from the playlist it is playing from |
+| `Delete` or `Backspace` (`delete` on Mac keyboards) | **Delete** the playing track from the playlist it is playing from |
 | `Ctrl` + `Z` (`⌘ Z` on Mac) | Undo the last copy, move or delete |
 
 ### Copying, moving and deleting tracks

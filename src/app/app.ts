@@ -117,7 +117,7 @@ export class App {
   /**
    * Left/right arrows rewind/advance by 20% of the current track (10 seconds with shift); up/down arrows
    * go to the previous/next track; space toggles play/pause; 1-9 move (shift: copy) the playing track
-   * to that favourite; Delete removes it from the playlist it is playing from; Ctrl+Z undoes those.
+   * to that favourite; Delete or Backspace removes it from the playlist it is playing from; Ctrl+Z undoes those.
    */
   protected onKey(e: KeyboardEvent): void {
     // The restore question is open: no shortcuts until it is answered.
@@ -148,7 +148,8 @@ export class App {
     }
 
     // Delete: take the playing track out of the playlist it is playing from.
-    if (e.key === 'Delete') {
+    // Backspace too: it is what the key marked "delete" on Apple keyboards sends.
+    if (e.key === 'Delete' || e.key === 'Backspace') {
       if (typing || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
       if (!e.repeat) this.actions.delete();
