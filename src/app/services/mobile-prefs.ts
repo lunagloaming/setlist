@@ -25,6 +25,8 @@ export class MobilePrefs {
   private readonly saved = load();
   /** After a move, turn back to the first page of favourites. */
   readonly backToFirst = this.flag('backToFirst', true);
+  /** On a favourite, a tap copies and a hold moves, rather than the other way round. */
+  readonly tapCopies = this.flag('tapCopies', false);
   /** Right of the progress bar: the time left, rather than the track's length. */
   readonly timeLeft = this.flag('timeLeft', false);
   /** iOS: keep the track on the lock screen (see NowPlaying). */
@@ -32,7 +34,9 @@ export class MobilePrefs {
 
   constructor() {
     effect(() => {
-      const prefs = { backToFirst: this.backToFirst(), timeLeft: this.timeLeft(), lockScreen: this.lockScreen() };
+      const prefs = {
+        backToFirst: this.backToFirst(), tapCopies: this.tapCopies(), timeLeft: this.timeLeft(), lockScreen: this.lockScreen(),
+      };
       try {
         localStorage.setItem(KEY, JSON.stringify(prefs));
       } catch { /* storage full or disabled: only for this session */ }

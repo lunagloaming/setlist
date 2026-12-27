@@ -73,6 +73,35 @@ describe('Mobile', () => {
     expect(el.querySelectorAll('.dots button')[1].getAttribute('aria-current')).toBe('true');
   });
 
+  it('swaps tap and hold on a double tap of the hint, back on another, and remembers it', async () => {
+    const hint = () => el.querySelector<HTMLElement>('.hint')!;
+    const text = () => hint().textContent!.trim();
+    const tap = async (at: number) => {
+      const e = new MouseEvent('click', { bubbles: true });
+      Object.defineProperty(e, 'timeStamp', { value: at });
+      hint().dispatchEvent(e);
+      await settle();
+    };
+    const saved = () => JSON.parse(localStorage.getItem('setlist.mobile')!).tapCopies;
+    await tap(1000);
+    await tap(2000); // too slow
+    expect(text()).toBe('Tap to move, hold to copy');
+    await tap(2200);
+    expect(text()).toBe('Tap to copy, hold to move');
+    expect([...hint().querySelectorAll('em')].map(e => e.textContent)).toEqual(['copy', 'move']);
+    expect(favourites()[1].getAttribute('aria-label')).toMatch(/^Copy to .* \(hold to move\)/);
+    expect(saved()).toBe(true);
+    expect(TestBed.runInInjectionContext(() => new MobilePrefs()).tapCopies()).toBe(true);
+    await press(favourites()[1]);
+    await press(favourites()[2], 600);
+    expect(sent).toEqual([[2, true], [3, false]]);
+    await tap(2400); // a third quick tap starts a new pair
+    expect(saved()).toBe(true);
+    await tap(2600);
+    expect(text()).toBe('Tap to move, hold to copy');
+    expect(saved()).toBe(false);
+  });
+
   it('goes back to the first page after a move, unless switched off, and never after a copy', async () => {
     const page = () => [...el.querySelectorAll('.dots button')].findIndex(d => d.getAttribute('aria-current') === 'true');
     const second = async () => { (el.querySelectorAll('.dots button')[1] as HTMLElement).click(); await settle(); };

@@ -14,22 +14,27 @@ import { formatTotal, plural } from '../../util/format';
 import { DRAG_PX, favouritePages, shortTotal, swipeStep, textColorOn, trackCount } from '../../util/mobile';
 import { Press } from './press';
 
+/** Two taps on the hint closer together than this (ms) are a double tap. */
+const DOUBLE_TAP_MS = 400;
+
 /**
  * The favourites as buttons in their covers' colours, six to a page: tap to move the playing track
- * there, hold to copy it. Swipe sideways, or tap the dots, for the next six.
+ * there, hold to copy it. Swipe sideways, or tap the dots, for the next six. Double-tapping the hint
+ * below them swaps what a tap and a hold do.
  */
 @Component({
   selector: 'app-favourite-buttons',
   imports: [Press],
   template: `
-    <div class="window" (pointerdown)="down($event)" (pointermove)="move($event)" (pointerup)="up()" (pointercancel)="up()">
+    <div class="window" [class.tap-copies]="prefs.tapCopies()"
+      (pointerdown)="down($event)" (pointermove)="move($event)" (pointerup)="up()" (pointercancel)="up()">
       <div class="pages" [class.following]="dragged() !== 0"
         [style.transform]="'translateX(calc(' + -page() + ' * (100% + 12px) + ' + dragged() + 'px))'">
         @for (favourites of pages(); track $index; let i = $index) {
           <div class="page" [attr.inert]="i === page() ? null : ''">
             @for (f of favourites; track f.p.id) {
               @let color = coverColors.of(f.p.imageUrl, f.p.color);
-              <button class="fav" (appPress)="send(f.n, f.p, $event)" [class.pending]="pending() === f.p.id"
+              <button class="fav" (appPress)="send(f.n, f.p, $event !== prefs.tapCopies())" [class.pending]="pending() === f.p.id"
                 [class.here]="state.playingFrom === f.p.id" [style.background]="color" [style.color]="textOn(color)"
                 [attr.aria-label]="label(f.p)">
                 <span class="top"><b>{{ f.n }}</b><span class="name">{{ f.p.name }}</span></span>
@@ -43,7 +48,13 @@ import { Press } from './press';
       </div>
     </div>
     <div class="under">
-      <span>Tap to move, hold to copy</span>
+      <span class="hint" (click)="hintTapped($event)">
+        @if (prefs.tapCopies()) {
+          Tap to <em>copy</em>, hold to <em>move</em>
+        } @else {
+          Tap to move, hold to copy
+        }
+      </span>
       @if (pages().length > 1) {
         <span class="dots">
           @for (p of pages(); track $index; let i = $index) {
@@ -73,6 +84,7 @@ import { Press } from './press';
       white-space: nowrap; font-variant-numeric: tabular-nums; }
     .fav.held { outline: 3px solid var(--text); outline-offset: 1px; transform: scale(.97); }
     .fav.held b::before { content: '+'; }
+    .tap-copies .fav.held b::before { content: '→'; }
     .fav.here { opacity: .4; }
     .fav.pending { outline: 3px solid var(--text); outline-offset: -3px; animation: pending .6s ease-in-out infinite alternate; }
     @media (max-width: 350px) { .name { font-size: 11px; } .top { gap: 4px; } }
@@ -82,6 +94,9 @@ import { Press } from './press';
       border: 1px dashed var(--line-2); border-radius: 10px; padding: 0 16px; font-size: 14px; color: var(--muted); }
     .under { display: flex; align-items: center; justify-content: space-between; min-height: 32px; font-size: 12px;
       color: var(--muted); }
+    .hint { line-height: 32px; cursor: default; touch-action: manipulation; user-select: none; -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent; }
+    .hint em { font-style: normal; color: var(--text); }
     .dots { display: flex; }
     .dots button { width: 32px; height: 32px; padding: 0; background: none; display: flex; align-items: center; justify-content: center; }
     .dots i { width: 8px; height: 8px; border-radius: 4px; background: var(--line-2); }
@@ -93,7 +108,7 @@ export class FavouriteButtons {
   protected readonly state = inject(PlaybackState);
   protected readonly coverColors = inject(CoverColors);
   private readonly actions = inject(TrackActions);
-  private readonly prefs = inject(MobilePrefs);
+  protected readonly prefs = inject(MobilePrefs);
   private readonly nowPlaying = inject(NowPlaying);
 
   protected readonly pages = computed(() => favouritePages(this.library.targets()));
@@ -104,6 +119,7 @@ export class FavouriteButtons {
   protected readonly dragged = signal(0);
   /** The favourite last pressed, until its move or copy is done. */
   protected readonly pending = signal<string | null>(null);
+  private lastHintTap = -Infinity;
   private from: { x: number; y: number } | null = null;
 
   protected readonly count = trackCount;
@@ -112,7 +128,15 @@ export class FavouriteButtons {
 
   protected label(p: Playlist): string {
     const sec = this.library.durations().get(p.id);
-    return `Move to ${p.name} (hold to copy); ${plural(trackCount(p), 'track')}${sec ? `, ${formatTotal(sec)}` : ''}`;
+    const does = this.prefs.tapCopies() ? `Copy to ${p.name} (hold to move)` : `Move to ${p.name} (hold to copy)`;
+    return `${does}; ${plural(trackCount(p), 'track')}${sec ? `, ${formatTotal(sec)}` : ''}`;
+  }
+
+  /** Counts the taps itself: not every phone's browser sends dblclick. */
+  protected hintTapped(e: MouseEvent): void {
+    const double = e.timeStamp - this.lastHintTap < DOUBLE_TAP_MS;
+    this.lastHintTap = double ? -Infinity : e.timeStamp;
+    if (double) this.prefs.tapCopies.update(v => !v);
   }
 
   protected async send(n: number, p: Playlist, copy: boolean): Promise<void> {

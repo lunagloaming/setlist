@@ -65,7 +65,8 @@ From top to bottom, the mobile interface has:
 - **Undo** and **Delete**, the same as `Ctrl` + `Z` and `Delete`.
 - **Your favourites**, six at a time, each with its track count (bottom left) and running time (bottom right). **Tap** one
   to move the playing track there, or **hold** it until it shows a **+** to copy. Swipe sideways for the next six. All
-  your favourites are here, not just the first nine.
+  your favourites are here, not just the first nine. Double-tap the hint below them, “Tap to move, hold to copy”, to swap
+  the two: a tap then copies, and a hold (shown by a **→**) moves. Double-tap it again to swap back.
 
 In the settings you can choose whether a move turns back to the first six favourites, and whether the time left is shown
 instead of the track's length. On an iPhone or iPad you can also turn off showing the track on the lock screen, which
