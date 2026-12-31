@@ -10,6 +10,7 @@ import {
   originalId, Page, PagesReply, PagesWorkerMessage, playlistItemsUrl, thumbnail, toCached, toTracks, TrackFeatures, TracksReply,
   TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
+import { PlaylistVersions } from './playlist-versions';
 import { AudioFeatures } from './audio-features';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
@@ -101,47 +102,21 @@ export class SpotifyLibrary extends MusicLibrary {
     return this.list().filter(p => !fav.has(p.id));
   });
 
-  /** Latest known snapshot_id per playlist, from the playlist list. */
-  private readonly snapshots = new Map<string, string>();
-  /**
-   * Snapshots our own edits have replaced, per playlist. Just after an edit Spotify can still
-   * report the snapshot from before it; taking that as news would bring back the old track list.
-   */
-  private readonly superseded = new Map<string, Set<string>>();
+  /** Which version of each playlist we hold, and whether Spotify's is news. */
+  private readonly versions = new PlaylistVersions();
 
-  private supersede(id: string, old: string | undefined, now: string): void {
-    if (!old || old === now) return;
-    const set = this.superseded.get(id) ?? new Set<string>();
-    set.add(old);
-    this.superseded.set(id, set);
-  }
-
-  /** A snapshot Spotify reports for a playlist is one we have already moved past ourselves. */
-  private isSuperseded(id: string, snapshotId: string): boolean {
-    return this.superseded.get(id)?.has(snapshotId) ?? false;
-  }
-  /**
-   * Edits of ours under way, per playlist. Spotify may have made one already while its answer is still
-   * coming: a list read meanwhile can hold it, and applying the edit to that list would make it twice.
-   * So nothing read from Spotify replaces a playlist's copy until its edits are done.
-   */
-  private readonly editing = new Map<string, number>();
-
-  /** Do an edit of a playlist (see `editing`) and log what became of it. `info`: filled in on the way. */
+  /** Do an edit of a playlist (see PlaylistVersions) and log what became of it. `info`: filled in on the way. */
   private async edit<T>(what: string, id: string, job: (info: Record<string, unknown>) => Promise<T>): Promise<T> {
     const count = () => this.details.get(id)?.list?.length;
     const info: Record<string, unknown> = {};
-    const from = this.snapshots.get(id), before = count(), started = Date.now();
-    this.editing.set(id, (this.editing.get(id) ?? 0) + 1);
+    const from = this.versions.get(id), before = count(), started = Date.now();
     try {
-      return await job(info);
+      return await this.versions.during(id, () => job(info));
     } catch (err) {
       info['error'] = err instanceof SpotifyApiError ? err.status : String(err);
       throw err;
     } finally {
-      const left = this.editing.get(id)! - 1;
-      if (left) this.editing.set(id, left); else this.editing.delete(id);
-      logEvent('edit', { what, playlistId: id, ...info, from, to: this.snapshots.get(id), before, after: count(), ms: Date.now() - started });
+      logEvent('edit', { what, playlistId: id, ...info, from, to: this.versions.get(id), before, after: count(), ms: Date.now() - started });
     }
   }
 
@@ -158,7 +133,7 @@ export class SpotifyLibrary extends MusicLibrary {
     const ours = entry?.list?.length;
     const key = `${id} ${snapshotId}`;
     if (total === undefined || ours === undefined || ours === total || this.miscounted.has(key)) return false;
-    if (this.details.get(id) !== entry || this.editing.has(id)) return false;
+    if (this.details.get(id) !== entry || this.versions.isEditing(id)) return false;
     this.miscounted.add(key);
     logEvent('mismatch', { playlistId: id, snapshotId, ours, spotify: total });
     return true;
@@ -254,13 +229,13 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   private addToList(id: string, snapshotId: string, playlist: Playlist): void {
-    this.snapshots.set(id, snapshotId);
+    this.versions.adopt(id, snapshotId);
     this.all.update(l => [playlist, ...l]);
   }
 
   /** Favourites not in our list may have been created in another tab, which saved them: add those. */
   private async adoptNew(): Promise<void> {
-    const unknown = () => this.favouriteIds().filter(id => !this.snapshots.has(id));
+    const unknown = () => this.favouriteIds().filter(id => !this.versions.has(id));
     if (!unknown().length) return;
     const saved = new Map((await (await PlaylistCache.open())?.all() ?? []).map(c => [c.id, c]));
     for (const id of unknown()) {
@@ -336,7 +311,7 @@ export class SpotifyLibrary extends MusicLibrary {
 
   private async loadPlaylist(id: string): Promise<{ p: Playlist; tracks: Track[] }> {
     const p = this.all().find(x => x.id === id);
-    const snapshotId = this.snapshots.get(id);
+    const snapshotId = this.versions.get(id);
     if (!p || snapshotId === undefined) throw new Error(`Unknown playlist ${id}`);
     let entry = this.details.get(id);
     if (entry?.snapshotId !== snapshotId) entry = this.hold(id, snapshotId, this.loadTracks(id, snapshotId, p.trackCount ?? 0));
@@ -542,7 +517,7 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   private async checkForChange(id: string, focus: Focus, noticed?: () => void): Promise<boolean> {
-    const known = this.snapshots.get(id);
+    const known = this.versions.get(id);
     if (known === undefined) return false;
     const fields = 'snapshot_id,name,images,owner(id,display_name),items(total),tracks(total)';
     const r = await request<Pick<ApiPlaylist, 'snapshot_id' | 'name' | 'images' | 'owner' | 'items' | 'tracks'>>(
@@ -550,17 +525,17 @@ export class SpotifyLibrary extends MusicLibrary {
     );
     console.debug('[setlist] checked playlist for changes', { id, held: known, spotify: r.snapshot_id });
     // A local edit (applyChange) moved the snapshot on while we asked: that one is newer.
-    if (this.snapshots.get(id) !== known) return false;
+    if (this.versions.get(id) !== known) return false;
     const total = (r.items ?? r.tracks)?.total;
     const miscounted = r.snapshot_id === known && await this.isMiscounted(id, known, total);
     if (r.snapshot_id === known && !miscounted) return false;
     // Spotify hasn't caught up with our own edit yet: what we hold is newer.
-    if (this.isSuperseded(id, r.snapshot_id)) return false;
+    if (this.versions.isPast(id, r.snapshot_id)) return false;
     const before = this.details.get(id)?.list?.length;
     const log = (result: string, after?: number) =>
       logEvent('change', { playlistId: id, from: known, to: r.snapshot_id, before, spotify: total, after, result });
-    // Most likely that edit itself (see `editing`); if not, the next check finds it.
-    if (this.editing.has(id)) { log('put off: an edit is under way'); return false; }
+    // Most likely that edit itself (see PlaylistVersions); if not, the next check finds it.
+    if (this.versions.isEditing(id)) { log('put off: an edit is under way'); return false; }
     console.debug('[setlist] playlist changed on Spotify', { id, from: known, to: r.snapshot_id });
     if (!miscounted) noticed?.();
     // Refetch only the pages that matter now and make the new copy from them; the rest go back to
@@ -573,11 +548,11 @@ export class SpotifyLibrary extends MusicLibrary {
     });
     // Our own edit moved the snapshot on meanwhile: that copy is newer (the next check gets the rest).
     // Or it is about to.
-    if (this.snapshots.get(id) !== known || this.editing.has(id)) { log('dropped: edited meanwhile'); return false; }
+    if (this.versions.get(id) !== known || this.versions.isEditing(id)) { log('dropped: edited meanwhile'); return false; }
     // Nothing to put a wrong copy right with: loading it again would only find the same one, saved.
     if (miscounted && !merged) { log('could not be put right'); return false; }
     log(miscounted ? 'put right' : 'taken over', merged?.length);
-    this.snapshots.set(id, r.snapshot_id);
+    this.versions.adopt(id, r.snapshot_id);
     this.runtimes.update(m => { const n = new Map(m); n.delete(id); return n; });
     if (merged) this.hold(id, r.snapshot_id, Promise.resolve({ tracks: merged, save: true }));
     else this.details.delete(id);
@@ -671,7 +646,7 @@ export class SpotifyLibrary extends MusicLibrary {
       if (!moves.length) return;
       this.pacer.reset();
       const tracks = [...(await this.allTracks(playlistId))];
-      let snapshot = this.snapshots.get(playlistId);
+      let snapshot = this.versions.get(playlistId);
       const total = moves.length;
       info['moves'] = total;
       let done = 0;
@@ -681,7 +656,7 @@ export class SpotifyLibrary extends MusicLibrary {
             method: 'PUT',
             body: { range_start: m.rangeStart, insert_before: m.insertBefore, range_length: 1, ...(snapshot && { snapshot_id: snapshot }) },
           }, waitSec => progress?.({ done, total, waitSec }));
-          this.supersede(playlistId, snapshot, r.snapshot_id);
+          this.versions.replaced(playlistId, snapshot, r.snapshot_id);
           snapshot = r.snapshot_id;
           const [t] = tracks.splice(m.rangeStart, 1);
           tracks.splice(m.insertBefore > m.rangeStart ? m.insertBefore - 1 : m.insertBefore, 0, t);
@@ -754,7 +729,7 @@ export class SpotifyLibrary extends MusicLibrary {
       try {
         r = await request<{ snapshot_id: string }>(itemsUrl(playlistId), {
           method: 'DELETE',
-          body: { tracks: [item], items: [item], snapshot_id: this.snapshots.get(playlistId) },
+          body: { tracks: [item], items: [item], snapshot_id: this.versions.get(playlistId) },
         });
       } catch (err) {
         // Forbidden: not ours, and we aren't a collaborator (Spotify doesn't say which playlists we
@@ -813,13 +788,12 @@ export class SpotifyLibrary extends MusicLibrary {
       next = Promise.resolve(change(stored));
     }
     const updated = this.hold(id, snapshotId, next.then(tracks => ({ tracks, save: true })));
-    this.supersede(id, this.snapshots.get(id), snapshotId);
-    this.snapshots.set(id, snapshotId);
+    this.versions.edited(id, snapshotId);
     await updated.tracks;
   }
 
   private async fromStore(id: string): Promise<Track[] | null> {
-    const snapshotId = this.snapshots.get(id);
+    const snapshotId = this.versions.get(id);
     const store = await this.store;
     return store && snapshotId !== undefined ? store.get(id, snapshotId) : null;
   }
@@ -859,17 +833,10 @@ export class SpotifyLibrary extends MusicLibrary {
 
   /** Publish a fresh playlist list and remember the snapshot ids that decide cache validity. */
   private setList(records: CachedPlaylist[]): void {
-    const before = new Map(this.snapshots);
-    this.snapshots.clear();
-    for (const r of records) {
-      // A list fetched just after our own edit may still name the snapshot from before it (and one
-      // fetched during it, the one after: see `editing`).
-      const mine = before.get(r.id);
-      this.snapshots.set(r.id, mine && (this.isSuperseded(r.id, r.snapshotId) || this.editing.has(r.id)) ? mine : r.snapshotId);
-    }
+    this.versions.adoptAll(records);
     this.all.set(records.map(r => r.playlist));
     // Runtimes for a changed snapshot are stale.
-    this.runtimes.update(m => new Map([...m].filter(([id, r]) => this.snapshots.get(id) === r.snapshotId)));
+    this.runtimes.update(m => new Map([...m].filter(([id, r]) => this.versions.get(id) === r.snapshotId)));
   }
 
   private recordRuntime(id: string, snapshotId: string, tracks: Track[]): void {
@@ -877,7 +844,7 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   private recordSeconds(id: string, snapshotId: string, sec: number, modified: string): void {
-    if (this.snapshots.get(id) !== snapshotId) return;
+    if (this.versions.get(id) !== snapshotId) return;
     this.runtimes.update(m => new Map(m).set(id, { snapshotId, sec, modified }));
   }
 
@@ -889,7 +856,7 @@ export class SpotifyLibrary extends MusicLibrary {
   private async loadAllTracks(renewed = false): Promise<void> {
     const store = await this.store;
     // List is final: drop persisted playlists that are gone or changed, then pick up the rest.
-    await store?.prune(this.snapshots).catch(() => {});
+    await store?.prune(this.versions.all()).catch(() => {});
     await this.loadPersisted();
     const token = SpotifyAuth.accessToken();
     if (!token) return;
@@ -897,7 +864,7 @@ export class SpotifyLibrary extends MusicLibrary {
     // Long playlists are left out: they load page by page as they are viewed (see loadTracks), and
     // fetching thousands of tracks nobody is looking at costs requests and memory for a runtime.
     const counts = new Map(this.all().map(p => [p.id, p.trackCount ?? 0]));
-    const jobs = [...this.snapshots]
+    const jobs = [...this.versions.all()]
       .filter(([id, snapshotId]) =>
         this.details.get(id)?.snapshotId !== snapshotId && this.persisted.get(id) !== snapshotId
         && (counts.get(id) ?? 0) <= BACKGROUND_MAX_TRACKS)
@@ -926,7 +893,7 @@ export class SpotifyLibrary extends MusicLibrary {
           case 'tracks': {
             const { id, snapshotId, sec, modified, tracks } = data;
             this.trackJobDone(id);
-            if (this.snapshots.get(id) !== snapshotId) break; // the playlist has moved on
+            if (this.versions.get(id) !== snapshotId) break; // the playlist has moved on
             this.recordSeconds(id, snapshotId, sec, modified);
             if (!tracks) {
               this.persisted.set(id, snapshotId); // read back from IndexedDB when opened
