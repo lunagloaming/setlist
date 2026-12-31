@@ -199,18 +199,8 @@ export class Backup {
     return { format: FORMAT, app: 'setlist', savedAt: new Date().toISOString(), settings: readSettings(), features: toRows(features) };
   }
 
-  private async token(): Promise<string> {
-    let token = SpotifyAuth.accessToken();
-    if (!token) {
-      await SpotifyAuth.refresh();
-      token = SpotifyAuth.accessToken();
-    }
-    if (!token) throw new Error('not signed in to Spotify');
-    return token;
-  }
-
   private async cloudFetch(path: string, init: RequestInit = {}): Promise<Response> {
-    const res = await fetch(path, { ...init, cache: 'no-store', headers: { Authorization: `Bearer ${await this.token()}` } });
+    const res = await fetch(path, { ...init, cache: 'no-store', headers: { Authorization: `Bearer ${await SpotifyAuth.token()}` } });
     if (!res.ok && res.status !== 404) {
       const msg = await res.json().then(j => j?.error as string | undefined, () => undefined);
       throw new Error(msg ?? `the backup service answered ${res.status}`);

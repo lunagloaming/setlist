@@ -9,7 +9,7 @@ import { Move } from '../util/emotionify';
 import { Emotionify } from './emotionify';
 import { MusicLibrary } from './music-library';
 import { PlaybackState } from './playback-state';
-import { SpotifyApiError } from './spotify-library';
+import { NotEditableError } from './music-library';
 import { Toasts } from './toasts';
 
 /** A track whose Emotionify distance is d (energy = valence = d/√2), or none. */
@@ -93,7 +93,7 @@ describe('Emotionify enable', () => {
   });
 
   it("stays off when the playlist is someone else's (Spotify refuses)", async () => {
-    const { emotionify, messages } = setup(tracks(), { failAfter: { moves: 0, err: new SpotifyApiError(403, 'Forbidden') } });
+    const { emotionify, messages } = setup(tracks(), { failAfter: { moves: 0, err: new NotEditableError() } });
     await emotionify.enable('p', 'asc');
     expect(emotionify.mode('p')).toBeUndefined();
     expect(messages.at(-1)).toContain("someone else's playlist");

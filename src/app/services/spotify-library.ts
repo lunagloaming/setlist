@@ -11,11 +11,11 @@ import {
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { isPending, pendingTrack, Track } from '../models/track';
-import { Focus, MusicLibrary, ReorderProgress } from './music-library';
+import { Focus, MusicLibrary, NotEditableError, ReorderProgress } from './music-library';
+import { ApiRequest, PACED, rateLimitOf, request, signInAgain, SpotifyApiError } from './spotify-api';
 import { Move } from '../util/emotionify';
 import { Pacer } from '../util/pacer';
 import { Limiter } from '../util/limiter';
-import { isBrokenPage, isPassing, PASSING_WAITS_MS } from '../util/patient-fetch';
 import { reconcile } from '../util/reconcile';
 import { Toasts } from './toasts';
 import { logEvent } from '../util/remote-log';
@@ -33,15 +33,6 @@ const PACE_SLOW_MS = 1000;
 const MAX_RATE_LIMIT_WAIT_SEC = 60;
 /** Give up on a request after this many 429s in a row. */
 const MAX_RATE_LIMIT_RETRIES = 6;
-/** An ordinary request waits out this many rate limits, if each wait is at most so long. */
-const SHORT_LIMIT_RETRIES = 3;
-const SHORT_LIMIT_WAIT_SEC = 15;
-/**
- * Give up on a request after this long: edits wait their turn, so one that never answers (iOS can
- * leave a request hanging after a suspension) must not hold up the rest. An edit given up on may have
- * been made; the next check for changes then finds it.
- */
-const REQUEST_TIMEOUT_MS = 20_000;
 /** The library check after a page load fetches tracks only of playlists up to this long. */
 const BACKGROUND_MAX_TRACKS = 2000;
 /** A playlist up to this many pages long is refetched whole when it changes (see checkForChange). */
@@ -89,18 +80,6 @@ function featuresRefusedRecently(): boolean {
 
 /** Share of the library-check progress bar given to fetching the playlist list (the rest is tracks). */
 const LIST_SHARE = 0.2;
-
-/** For the Pacer: a 429 is a rate limit, with Spotify's Retry-After when the browser let us read it. */
-function rateLimitOf(err: unknown): number | undefined | false {
-  return err instanceof SpotifyApiError && err.status === 429 ? err.retryAfterSec : false;
-}
-
-/** A Spotify Web API request that came back with an error status. */
-export class SpotifyApiError extends Error {
-  constructor(readonly status: number, message: string, readonly retryAfterSec?: number) {
-    super(message);
-  }
-}
 
 function loadFavourites(): string[] {
   try {
@@ -301,12 +280,7 @@ export class SpotifyLibrary extends MusicLibrary {
   private async sendFeaturesRequest(): Promise<void> {
     const req = this.lastFeaturesRequest;
     if (!req) return;
-    let token = SpotifyAuth.accessToken();
-    if (!token) {
-      await SpotifyAuth.refresh();
-      token = SpotifyAuth.accessToken();
-    }
-    if (!token) return;
+    const token = await SpotifyAuth.token();
     this.featuresToken = token;
     this.featuresWorker ??= this.startFeaturesWorker();
     this.featuresWorker.postMessage({ token, ...req } satisfies FeaturesRequest);
@@ -367,7 +341,7 @@ export class SpotifyLibrary extends MusicLibrary {
   async createPlaylist(name: string): Promise<Playlist> {
     // A list still on its way from Spotify, asked for before this playlist existed, would drop it again.
     await this.listed.catch(err => { if (!this.all().length) throw err; });
-    const created = await this.get<ApiPlaylist>(`${API}/me/playlists`, { method: 'POST', body: { name, public: false } });
+    const created = await request<ApiPlaylist>(`${API}/me/playlists`, { method: 'POST', body: { name, public: false } });
     const [{ id, snapshotId, playlist }] = toCached({ items: [created], next: null }, new Set());
     this.addToList(id, snapshotId, playlist);
     this.hold(id, snapshotId, Promise.resolve({ tracks: [], save: true }));
@@ -532,12 +506,7 @@ export class SpotifyLibrary extends MusicLibrary {
     const already = numbers.filter(n => pages.has(n)).map(n => pages.get(n)!);
     const todo = numbers.filter(n => !pages.has(n));
     if (!todo.length) return void await Promise.all(already);
-    let token = SpotifyAuth.accessToken();
-    if (!token) {
-      await SpotifyAuth.refresh();
-      token = SpotifyAuth.accessToken();
-    }
-    if (!token) throw new Error('Not signed in to Spotify');
+    const token = await SpotifyAuth.token();
     const waiting = new Map<number, { resolve: () => void; reject: (e: Error) => void }>();
     for (const n of todo) {
       const job = new Promise<void>((resolve, reject) => waiting.set(n, { resolve, reject }));
@@ -625,7 +594,7 @@ export class SpotifyLibrary extends MusicLibrary {
     const job = this.pageLimiter.run(async () => {
       // A newer copy replaced this one meanwhile (an edit, a change merged in): it asks for itself.
       if (this.details.get(id) !== entry) return;
-      const page = await this.loader.run(() => this.request<Page<ApiPlaylistItem>>(playlistItemsUrl(id, offset)), rateLimitOf);
+      const page = await this.page(id, offset);
       if (this.details.get(id) !== entry) return;
       this.fillPage(id, entry, offset, toTracks({ ...page, offset }));
     }, urgent).finally(() => this.countPages(id, 0, 1));
@@ -675,7 +644,7 @@ export class SpotifyLibrary extends MusicLibrary {
     const known = this.snapshots.get(id);
     if (known === undefined) return false;
     const fields = 'snapshot_id,name,images,owner(id,display_name),items(total),tracks(total)';
-    const r = await this.get<Pick<ApiPlaylist, 'snapshot_id' | 'name' | 'images' | 'owner' | 'items' | 'tracks'>>(
+    const r = await request<Pick<ApiPlaylist, 'snapshot_id' | 'name' | 'images' | 'owner' | 'items' | 'tracks'>>(
       `${API}/playlists/${encodeURIComponent(id)}?fields=${encodeURIComponent(fields)}`,
     );
     console.debug('[setlist] checked playlist for changes', { id, held: known, spotify: r.snapshot_id });
@@ -756,7 +725,7 @@ export class SpotifyLibrary extends MusicLibrary {
       this.countPages(id, todo.length, 0);
       return Promise.all(todo.map(n => this.pageLimiter.run(async () => {
         try {
-          const page = await this.loader.run(() => this.request<Page<ApiPlaylistItem>>(playlistItemsUrl(id, n * ITEMS_PAGE)), rateLimitOf);
+          const page = await this.page(id, n * ITEMS_PAGE);
           total = page.total ?? total;
           pages.set(n, toTracks({ ...page, offset: n * ITEMS_PAGE }));
         } finally {
@@ -859,6 +828,8 @@ export class SpotifyLibrary extends MusicLibrary {
           tracks.splice(m.insertBefore > m.rangeStart ? m.insertBefore - 1 : m.insertBefore, 0, t);
           progress?.({ done: ++done, total });
         }
+      } catch (err) {
+        throw err instanceof SpotifyApiError && err.status === 403 ? new NotEditableError() : err;
       } finally {
         // Whatever got done is on Spotify now: keep our copy in step, even after a failure part-way.
         if (done && snapshot) await this.applyChange(playlistId, snapshot, () => tracks).catch(() => {});
@@ -879,7 +850,7 @@ export class SpotifyLibrary extends MusicLibrary {
       const position = (await this.knownTracks(playlistId)).length;
       Object.assign(info, { trackId: track.id, position });
       const added = { ...track, addedAt: new Date().toISOString() };
-      const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+      const r = await request<{ snapshot_id: string }>(itemsUrl(playlistId), {
         method: 'POST',
         body: { uris: [trackUri(track)] },
       });
@@ -893,7 +864,7 @@ export class SpotifyLibrary extends MusicLibrary {
       const tracks = await this.knownTracks(playlistId);
       const at = Math.max(0, Math.min(position, tracks.length));
       Object.assign(info, { trackId: track.id, position: at, restore });
-      const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+      const r = await request<{ snapshot_id: string }>(itemsUrl(playlistId), {
         method: 'POST',
         body: { uris: [trackUri(restore ? { ...track, id: this.originals.get(track.id) ?? track.id } : track)], position: at },
       });
@@ -922,7 +893,7 @@ export class SpotifyLibrary extends MusicLibrary {
       // `tracks` is the older field name and `items` the newer; Spotify ignores the one it doesn't know.
       let r: { snapshot_id: string };
       try {
-        r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+        r = await request<{ snapshot_id: string }>(itemsUrl(playlistId), {
           method: 'DELETE',
           body: { tracks: [item], items: [item], snapshot_id: this.snapshots.get(playlistId) },
         });
@@ -946,7 +917,7 @@ export class SpotifyLibrary extends MusicLibrary {
   private async original(playlistId: string, track: Track, at: number): Promise<Track> {
     if (!isPlayableId(track.id)) return track;
     try {
-      const page = await this.get<Page<ApiPlaylistItem>>(heldItemUrl(playlistId, at));
+      const page = await request<Page<ApiPlaylistItem>>(heldItemUrl(playlistId, at));
       const id = originalId(track, page.items[0]);
       if (id === track.id) return track;
       this.originals.set(track.id, id);
@@ -1013,7 +984,7 @@ export class SpotifyLibrary extends MusicLibrary {
     this.trackWorker?.postMessage({ type: 'skip', id } satisfies TracksWorkerMessage);
     this.trackJobDone(id); // the worker drops it; it loads here, as wanted
     if (count > 0) return { tracks: Array.from({ length: count }, pendingTrack), save: true };
-    const page = await this.loader.run(() => this.request<Page<ApiPlaylistItem>>(playlistItemsUrl(id)), rateLimitOf);
+    const page = await this.page(id, 0);
     const tracks = toTracks({ ...page, offset: 0 });
     while (tracks.length < (page.total ?? 0)) tracks.push(pendingTrack());
     return { tracks, save: true };
@@ -1143,7 +1114,7 @@ export class SpotifyLibrary extends MusicLibrary {
 
       const seen = new Set<string>();
       this.progress.set(0);
-      const firstPage = await this.get<Page<ApiPlaylist>>(FIRST_PAGE_URL);
+      const firstPage = await request<Page<ApiPlaylist>>(FIRST_PAGE_URL);
       const first = toCached(firstPage, seen);
       const total = firstPage.total ?? 0;
       const listProgress = (n: number) => this.progress.set(total ? LIST_SHARE * Math.min(1, n / total) : 0);
@@ -1198,7 +1169,7 @@ export class SpotifyLibrary extends MusicLibrary {
             finish(() => void SpotifyAuth.refresh(token).then(r => {
               const fresh = SpotifyAuth.accessToken();
               if (r === 'ok' && fresh && !renewed) return this.loadRest(fresh, next, first, progressive, loaded, true);
-              if (r === 'rejected') return this.signInAgain<void>();
+              if (r === 'rejected') return signInAgain<void>();
               throw new Error('Spotify unreachable');
             }).then(resolve, reject));
             break;
@@ -1223,99 +1194,14 @@ export class SpotifyLibrary extends MusicLibrary {
     gapMs: 0, slowGapMs: PACE_MS, maxWaitSec: MAX_RATE_LIMIT_WAIT_SEC, maxRetries: MAX_RATE_LIMIT_RETRIES,
   });
 
-  /**
-   * get(), paced for long runs (see PACE_MS) and patient with rate limits: on a 429 it waits as
-   * long as Spotify asks (or backs off 1, 2, 4, ... s when that can't be read) and tries again.
-   * `waiting` hears each wait, in seconds. See util/pacer.
-   */
-  private paced<T>(url: string, init: { method?: string; body?: unknown } = {}, waiting?: (sec: number) => void): Promise<T> {
-    return this.pacer.run(() => this.request<T>(url, init), rateLimitOf, waiting);
+  /** A page of a playlist's items, from `offset`. */
+  private page(id: string, offset: number): Promise<Page<ApiPlaylistItem>> {
+    return this.loader.run(() => request<Page<ApiPlaylistItem>>(playlistItemsUrl(id, offset), {}, PACED), rateLimitOf);
   }
 
-  /** request(), for a single one: a short rate limit is waited out. */
-  private async get<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-    for (let limited = 0; ; limited++) {
-      try {
-        return await this.request<T>(url, init);
-      } catch (err) {
-        const asked = rateLimitOf(err);
-        if (asked === false || limited >= SHORT_LIMIT_RETRIES) throw err;
-        const sec = asked ?? 2 ** limited * (1 + 0.25 * Math.random());
-        if (sec > SHORT_LIMIT_WAIT_SEC) throw err;
-        await new Promise(resolve => setTimeout(resolve, sec * 1000));
-      }
-    }
-  }
-
-  /** The sign-in is over: start again with the PKCE flow. Never settles: the page goes to Spotify. */
-  private async signInAgain<T>(): Promise<T> {
-    SpotifyAuth.clear();
-    await SpotifyAuth.login();
-    return new Promise<T>(() => {});
-  }
-
-  /**
-   * A Spotify Web API request. The sign-in is renewed when it has run out (or Spotify says so), and
-   * reading is tried again after server errors and dropped connections. Changes aren't: one that
-   * got an error may still have been made, and repeating it could add a track twice.
-   */
-  private async request<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-    const reading = !init.method || init.method === 'GET';
-    let refused: string | undefined;
-    for (let failed = 0; ;) {
-      let token = SpotifyAuth.accessToken();
-      if (!token || token === refused) {
-        const r = await SpotifyAuth.refresh(refused);
-        // Keep the sign-in and the cached list rather than bouncing to the sign-in page.
-        if (r === 'network') throw new Error('Spotify unreachable');
-        token = r === 'ok' ? SpotifyAuth.accessToken() : null;
-        if (!token) return this.signInAgain<T>();
-      }
-      const again = reading && failed < PASSING_WAITS_MS.length;
-      const pause = () => new Promise(resolve => setTimeout(resolve, PASSING_WAITS_MS[failed++]));
-      let res: Response;
-      try {
-        res = await fetch(url, {
-          method: init.method,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            ...(init.body !== undefined && { 'Content-Type': 'application/json' }),
-          },
-          body: init.body === undefined ? undefined : JSON.stringify(init.body),
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-          // Playlists change under us (other apps, other devices): never answer from the browser's
-          // HTTP cache, which would keep showing the old snapshot until its copy expired. Audio
-          // features never change, so those may come from it.
-          ...(!url.startsWith(AUDIO_FEATURES_URL) && { cache: 'no-store' as const }),
-        });
-      } catch (err) {
-        if (!again) throw err;
-        await pause();
-        continue;
-      }
-      if (res.status === 401 && refused === undefined) { // nothing was done: safe to repeat, changes too
-        refused = token;
-        continue;
-      }
-      if (res.status === 401) return this.signInAgain<T>(); // a brand-new token refused as well
-      if (again && isPassing(res.status)) {
-        await pause();
-        continue;
-      }
-      if (!res.ok) {
-        const detail = await res.json().then(j => j?.error?.message as string | undefined, () => undefined);
-        const retryAfter = Number(res.headers.get('Retry-After')); // often unreadable cross-origin
-        throw new SpotifyApiError(res.status, `Spotify API ${res.status}${detail ? `: ${detail}` : ''} for ${url}`,
-          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
-      }
-      const body = await res.json();
-      if (reading && isBrokenPage(body)) {
-        if (!again) throw new Error(`Spotify sent an empty answer for ${url}`);
-        await pause();
-        continue;
-      }
-      return body;
-    }
+  /** request(), paced for long runs (see PACE_MS). `waiting` hears each rate-limit wait, in seconds. */
+  private paced<T>(url: string, init: ApiRequest = {}, waiting?: (sec: number) => void): Promise<T> {
+    return this.pacer.run(() => request<T>(url, init, PACED), rateLimitOf, waiting);
   }
 }
 
