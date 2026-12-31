@@ -6,8 +6,11 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  API, ApiAudioFeatures, isPlaceholder, isPlayableId, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, heldItemUrl, ITEMS_PAGE, latestAdded, originalId, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, PagesReply, PagesWorkerMessage, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  API, ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, heldItemUrl, isPlaceholder, isPlayableId, ITEMS_PAGE, latestAdded,
+  originalId, Page, PagesReply, PagesWorkerMessage, playlistItemsUrl, thumbnail, toCached, toTracks, TrackFeatures, TracksReply,
+  TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
+import { AudioFeatures } from './audio-features';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { isPending, pendingTrack, Track } from '../models/track';
@@ -60,22 +63,6 @@ interface Entry {
   pages?: Map<number, Promise<void>>;
   /** The worker fetching many of its pages (see bulkPages), and the pages it has yet to deliver. */
   bulk?: { worker: Worker; left: Set<number> };
-}
-
-/**
- * When Spotify refused audio features, remembered so the next visit starts without those columns;
- * asked again after this long (ms), in case access has been granted since.
- */
-const FEATURES_REFUSED_KEY = 'setlist.featuresRefused';
-const FEATURES_RECHECK_MS = 7 * 24 * 60 * 60_000;
-
-function featuresRefusedRecently(): boolean {
-  try {
-    const at = Number(localStorage.getItem(FEATURES_REFUSED_KEY));
-    return at > 0 && Date.now() - at < FEATURES_RECHECK_MS;
-  } catch {
-    return false;
-  }
 }
 
 /** Share of the library-check progress bar given to fetching the playlist list (the rest is tracks). */
@@ -197,18 +184,9 @@ export class SpotifyLibrary extends MusicLibrary {
   /** Snapshot of each playlist whose tracks are in the persistent store. */
   private persisted = new Map<string, string>();
 
-  readonly features = signal<ReadonlyMap<string, TrackFeatures>>(new Map());
-  private readonly toasts = inject(Toasts);
-  private featuresWorker: Worker | null = null;
-  /** Tracks Spotify has no features for. */
-  private readonly noFeatures = new Set<string>();
-  /** Tracks already looked up in the persistent store (so we only ask it once). */
-  private readonly featuresChecked = new Set<string>();
-  private featuresSeq = 0;
-  private lastFeaturesRequest: Omit<FeaturesRequest, 'token'> | null = null;
-  private featuresRefreshed = false;
-  private featuresToken: string | undefined;
-  readonly featuresAvailable = signal(!featuresRefusedRecently());
+  private readonly audio = new AudioFeatures(this.store, url => this.paced(url), inject(Toasts));
+  readonly features = this.audio.features;
+  readonly featuresAvailable = this.audio.available;
 
   /** Tracks "removed" from playlists we can't edit; see removeTrack(). */
   private readonly hidden = new HiddenTracks();
@@ -250,92 +228,15 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   wantFeatures(visible: string[], all: string[]): void {
-    void this.requestFeatures(visible, all).catch(err => console.warn('Could not request audio features', err));
+    void this.audio.want(visible, all).catch(err => console.warn('Could not request audio features', err));
   }
 
-  private async requestFeatures(visible: string[], all: string[]): Promise<void> {
-    if (!this.featuresAvailable()) return;
-    const seq = ++this.featuresSeq;
-    const playable = (ids: string[]) => [...new Set(ids)].filter(isPlayableId);
-    const everything = playable(all);
-    const known = (id: string) => this.features().has(id) || this.noFeatures.has(id);
-
-    // Persisted values first: no network needed for those.
-    const unchecked = everything.filter(id => !known(id) && !this.featuresChecked.has(id));
-    if (unchecked.length) {
-      const stored = await (await this.store)?.getFeatures(unchecked).catch(() => []) ?? [];
-      if (seq !== this.featuresSeq) return; // a newer request superseded this one
-      for (const id of unchecked) this.featuresChecked.add(id);
-      this.applyFeatures(stored);
-    }
-
-    const high = playable(visible).filter(id => !known(id));
-    const low = everything.filter(id => !known(id));
-    if (!high.length && !low.length) return;
-    this.lastFeaturesRequest = { high, low };
-    this.featuresRefreshed = false;
-    await this.sendFeaturesRequest();
+  override loadCachedFeatures(ids: string[]): Promise<void> {
+    return this.audio.loadCached(ids);
   }
 
-  private async sendFeaturesRequest(): Promise<void> {
-    const req = this.lastFeaturesRequest;
-    if (!req) return;
-    const token = await SpotifyAuth.token();
-    this.featuresToken = token;
-    this.featuresWorker ??= this.startFeaturesWorker();
-    this.featuresWorker.postMessage({ token, ...req } satisfies FeaturesRequest);
-  }
-
-  private startFeaturesWorker(): Worker {
-    const worker = new Worker(new URL('../workers/features.worker', import.meta.url), { type: 'module' });
-    worker.onmessage = ({ data }: MessageEvent<FeaturesReply>) => {
-      switch (data.type) {
-        case 'features':
-          this.applyFeatures(data.records);
-          break;
-        case 'unauthorized':
-          // Token expired while the worker was running: refresh and resend once.
-          if (!this.featuresRefreshed) {
-            this.featuresRefreshed = true;
-            void SpotifyAuth.refresh(this.featuresToken).then(r => { if (r === 'ok') return this.sendFeaturesRequest(); return; });
-          }
-          break;
-        case 'unavailable':
-          this.featuresRefused();
-          worker.terminate();
-          this.featuresWorker = null;
-          break;
-        case 'error':
-          console.warn('Audio features batch failed', data.message);
-          break;
-      }
-    };
-    worker.onerror = e => {
-      console.warn('Audio features worker failed', e.message);
-      worker.terminate();
-      this.featuresWorker = null;
-    };
-    return worker;
-  }
-
-  /** Spotify refused audio features (403): this app isn't allowed them. Remember, and say so once. */
-  private featuresRefused(): void {
-    if (!this.featuresAvailable()) return;
-    this.featuresAvailable.set(false);
-    try {
-      localStorage.setItem(FEATURES_REFUSED_KEY, String(Date.now()));
-    } catch { /* only for this session */ }
-    this.toasts.show("Spotify doesn't give this app BPM, key or mood data, so those columns and Emotionify are off", 'features', 10_000);
-  }
-
-  private applyFeatures(records: { id: string; f?: TrackFeatures }[]): void {
-    if (!records.length) return;
-    const next = new Map(this.features());
-    for (const r of records) {
-      if (r.f) next.set(r.id, r.f);
-      else this.noFeatures.add(r.id);
-    }
-    this.features.set(next);
+  ensureFeatures(ids: string[]): Promise<ReadonlyMap<string, TrackFeatures>> {
+    return this.audio.ensure(ids);
   }
 
   async createPlaylist(name: string): Promise<Playlist> {
@@ -754,48 +655,6 @@ export class SpotifyLibrary extends MusicLibrary {
       tracks.forEach((t, j) => { if (n * ITEMS_PAGE + j < total) fresh[n * ITEMS_PAGE + j] = t; });
     }
     return reconcile(oldList, fresh);
-  }
-
-  override async loadCachedFeatures(ids: string[]): Promise<void> {
-    const todo = [...new Set(ids)].filter(id => isPlayableId(id) && !this.features().has(id) && !this.noFeatures.has(id));
-    if (!todo.length) return;
-    this.applyFeatures(await (await this.store)?.getFeatures(todo).catch(() => []) ?? []);
-    for (const id of todo) this.featuresChecked.add(id);
-  }
-
-  async ensureFeatures(ids: string[]): Promise<ReadonlyMap<string, TrackFeatures>> {
-    const want = [...new Set(ids)].filter(isPlayableId);
-    const missing = () => want.filter(id => !this.features().has(id) && !this.noFeatures.has(id));
-    let todo = missing();
-    if (todo.length) {
-      this.applyFeatures(await (await this.store)?.getFeatures(todo).catch(() => []) ?? []);
-      for (const id of todo) this.featuresChecked.add(id);
-      todo = missing();
-    }
-    const unavailable = () => new Error("Spotify isn't providing energy/valence data to this app");
-    if (todo.length && !this.featuresAvailable()) throw unavailable();
-    for (let i = 0; i < todo.length; i += FEATURES_BATCH) {
-      const batch = todo.slice(i, i + FEATURES_BATCH);
-      let body: { audio_features: (ApiAudioFeatures | null)[] };
-      try {
-        body = await this.paced(`${AUDIO_FEATURES_URL}?ids=${batch.join(',')}`);
-      } catch (err) {
-        if (err instanceof SpotifyApiError && err.status === 403) {
-          this.featuresRefused();
-          throw unavailable();
-        }
-        throw err;
-      }
-      // Results are in request order; null where Spotify has nothing.
-      const records: FeatureRecord[] = batch.map((id, j) => {
-        const a = body.audio_features?.[j];
-        return a ? { id, f: toFeatures(a) } : { id };
-      });
-      this.applyFeatures(records);
-      void (await this.store)?.putFeatures(records).catch(() => {});
-    }
-    const all = this.features();
-    return new Map(want.flatMap(id => { const f = all.get(id); return f ? [[id, f] as const] : []; }));
   }
 
   trackList(id: string): Promise<Track[]> {
