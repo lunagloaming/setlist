@@ -6,7 +6,7 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  API, ApiAudioFeatures, isPlaceholder, isPlayableId, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, ITEMS_PAGE, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, PagesReply, PagesWorkerMessage, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  API, ApiAudioFeatures, isPlaceholder, isPlayableId, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, heldItemUrl, ITEMS_PAGE, latestAdded, originalId, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, PagesReply, PagesWorkerMessage, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
@@ -472,7 +472,8 @@ export class SpotifyLibrary extends MusicLibrary {
   /**
    * Fetch many pages of a playlist in a worker (requests and parsing off the main thread; see
    * workers/pages.worker), filling them in as they arrive. Pages already on their way aren't
-   * asked for again. Resolves once all are in; rejects if the worker failed.
+   * asked for again. If the sign-in runs out on the way, it is renewed and a new worker does the rest.
+   * Resolves once all are in; rejects if the worker failed.
    */
   private async bulkPages(id: string, entry: Entry, numbers: number[]): Promise<void> {
     entry.pages ??= new Map();
@@ -493,11 +494,11 @@ export class SpotifyLibrary extends MusicLibrary {
       job.catch(() => { if (pages.get(n) === job) pages.delete(n); }); // asked again, it tries again
     }
     this.countPages(id, todo.length, 0);
-    const worker = new Worker(new URL('../workers/pages.worker', import.meta.url), { type: 'module' });
-    const bulk = { worker, left: new Set(todo) };
+    const newWorker = () => new Worker(new URL('../workers/pages.worker', import.meta.url), { type: 'module' });
+    const bulk = { worker: newWorker(), left: new Set(todo) };
     entry.bulk = bulk;
     const finish = (err?: Error) => {
-      worker.terminate();
+      bulk.worker.terminate();
       if (entry.bulk === bulk) entry.bulk = undefined;
       this.countPages(id, 0, waiting.size);
       for (const w of waiting.values()) {
@@ -505,9 +506,29 @@ export class SpotifyLibrary extends MusicLibrary {
       }
       waiting.clear();
     };
-    worker.onmessage = ({ data }: MessageEvent<PagesReply>) => {
+    /** The sign-in was renewed and no page has come since: refused again, renewing is no use. */
+    let renewed = false;
+    const renew = async (refused: string) => {
+      const ok = !renewed && await SpotifyAuth.refresh(refused) === 'ok';
+      const fresh = SpotifyAuth.accessToken();
+      if (this.details.get(id) !== entry) return finish(); // as for a page, below
+      if (!ok || !fresh) return finish(new Error("Couldn't renew the Spotify sign-in"));
+      renewed = true;
+      bulk.worker = newWorker();
+      begin(fresh);
+    };
+    const begin = (token: string) => {
+      const { worker } = bulk;
+      worker.onmessage = ({ data }: MessageEvent<PagesReply>) => {
+        receive(data, token);
+      };
+      worker.onerror = e => finish(new Error(e.message || 'The page loader failed'));
+      worker.postMessage({ type: 'start', token, id, offsets: [...bulk.left].map(n => n * ITEMS_PAGE) } satisfies PagesWorkerMessage);
+    };
+    const receive = (data: PagesReply, token: string) => {
       switch (data.type) {
         case 'page': {
+          renewed = false;
           const n = data.offset / ITEMS_PAGE;
           bulk.left.delete(n);
           // A newer copy replaced this one meanwhile: it asks for itself; stop fetching for this one.
@@ -522,16 +543,15 @@ export class SpotifyLibrary extends MusicLibrary {
           finish();
           break;
         case 'unauthorized':
-          void SpotifyAuth.refresh(token); // asked again, the next worker has the new token
-          finish(new Error('The Spotify sign-in expired; trying again'));
+          bulk.worker.terminate();
+          void renew(token);
           break;
         case 'error':
           finish(new Error(data.message));
           break;
       }
     };
-    worker.onerror = e => finish(new Error(e.message || 'The page loader failed'));
-    worker.postMessage({ type: 'start', token, id, offsets: todo.map(n => n * ITEMS_PAGE) } satisfies PagesWorkerMessage);
+    begin(token);
     await Promise.all([...already, ...todo.map(n => pages.get(n)!)]);
   }
 
@@ -804,7 +824,7 @@ export class SpotifyLibrary extends MusicLibrary {
     const at = Math.max(0, Math.min(position, tracks.length));
     const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
       method: 'POST',
-      body: { uris: [trackUri(track)], position: at },
+      body: { uris: [trackUri(restore ? { ...track, id: this.originals.get(track.id) ?? track.id } : track)], position: at },
     });
     // Spotify dates the entry now, wherever the track came from. One put back by an undo keeps its
     // date in our copy, or a list sorted by date would show it at the far end instead of its place.
@@ -822,7 +842,7 @@ export class SpotifyLibrary extends MusicLibrary {
     // The occurrence we expect; failing that, the last one (a track we appended sits at the end).
     const at = tracks[position]?.id === track.id ? position : tracks.map(t => t.id).lastIndexOf(track.id);
     if (at < 0) return 'removed';
-    const item = { uri: trackUri(track), positions: [at] };
+    const item = { uri: trackUri(await this.original(playlistId, track, at)), positions: [at] };
     // `tracks` is the older field name and `items` the newer; Spotify ignores the one it doesn't know.
     let r: { snapshot_id: string };
     try {
@@ -839,6 +859,24 @@ export class SpotifyLibrary extends MusicLibrary {
     }
     await this.applyChange(playlistId, r.snapshot_id, ts => ts.filter((_, i) => i !== at));
     return 'removed';
+  }
+
+  /** Tracks shown in place of others (see heldItemUrl), and the ids of those: an undo puts back the original. */
+  private readonly originals = new Map<string, string>();
+
+  /** `track`, shown at `at` in a playlist, as the playlist holds it. If Spotify can't say, as shown. */
+  private async original(playlistId: string, track: Track, at: number): Promise<Track> {
+    if (!isPlayableId(track.id)) return track;
+    try {
+      const page = await this.get<Page<ApiPlaylistItem>>(heldItemUrl(playlistId, at));
+      const id = originalId(track, page.items[0]);
+      if (id === track.id) return track;
+      this.originals.set(track.id, id);
+      return { ...track, id };
+    } catch (err) {
+      console.warn('Could not check which release the playlist holds', err);
+      return track;
+    }
   }
 
   override unhideTrack(playlistId: string, trackId: string): boolean {
@@ -936,9 +974,10 @@ export class SpotifyLibrary extends MusicLibrary {
 
   /**
    * Once the full list is known, fetch every playlist's tracks in a worker (favourites first,
-   * then in list order), filling the session cache and the runtimes shown in the sidebar.
+   * then in list order), filling the session cache and the runtimes shown in the sidebar. If the
+   * sign-in runs out on the way it is renewed, once, and the rest follows (`renewed`: it was).
    */
-  private async loadAllTracks(): Promise<void> {
+  private async loadAllTracks(renewed = false): Promise<void> {
     const store = await this.store;
     // List is final: drop persisted playlists that are gone or changed, then pick up the rest.
     await store?.prune(this.snapshots).catch(() => {});
@@ -961,17 +1000,17 @@ export class SpotifyLibrary extends MusicLibrary {
     this.trackJobsDone.clear();
     this.progress.set(LIST_SHARE);
 
-    await new Promise<void>(resolve => {
+    const refused = await new Promise<boolean>(resolve => {
       const worker = new Worker(new URL('../workers/tracks.worker', import.meta.url), { type: 'module' });
       this.trackWorker = worker;
       this.inFlight.update(n => n + 1);
-      const finish = () => {
+      const finish = (unauthorized = false) => {
         worker.terminate();
         if (this.trackWorker === worker) this.trackWorker = null;
         this.inFlight.update(n => n - 1);
         this.trackJobs = new Set();
         this.progress.set(null);
-        resolve();
+        resolve(unauthorized);
       };
       worker.onmessage = ({ data }: MessageEvent<TracksReply>) => {
         switch (data.type) {
@@ -990,8 +1029,8 @@ export class SpotifyLibrary extends MusicLibrary {
           case 'done':
             finish();
             break;
-          case 'unauthorized': // token expired mid-run; the next foreground call will refresh it
-            finish();
+          case 'unauthorized':
+            finish(true);
             break;
           case 'error':
             console.warn('Background track load failed', data.message);
@@ -1005,6 +1044,7 @@ export class SpotifyLibrary extends MusicLibrary {
       };
       worker.postMessage({ type: 'start', token, jobs, visible: this.visible } satisfies TracksWorkerMessage);
     });
+    if (refused && !renewed && await SpotifyAuth.refresh(token) === 'ok') await this.loadAllTracks(true);
   }
 
   /**

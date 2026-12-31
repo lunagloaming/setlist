@@ -134,6 +134,29 @@ export function playlistItemsUrl(id: string, offset = 0): string {
 }
 
 /**
+ * One entry of a playlist as the playlist itself holds it. Asked with a market (as playlistItemsUrl
+ * does, to learn what can be played), Spotify may put another release in the place of a track, and since
+ * February 2026 it no longer says so; edits need the original.
+ */
+export function heldItemUrl(id: string, position: number): string {
+  const track = 'id,name,type,artists(name)';
+  return `${API}/playlists/${encodeURIComponent(id)}/items?limit=1&offset=${position}&additional_types=track`
+    + `&fields=${encodeURIComponent(`items(item(${track}),track(${track}))`)}`;
+}
+
+/**
+ * The id of the track a playlist holds where it shows `shown`, given the entry asked for without a
+ * market (see heldItemUrl). Another id counts only if title and artists agree: otherwise the playlist
+ * has changed and this is some other song.
+ */
+export function originalId(shown: Track, held: ApiPlaylistItem | null | undefined): string {
+  const t = held?.item ?? held?.track;
+  if (!t?.id || t.id === shown.id) return shown.id;
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  return same(t.name, shown.title) && same((t.artists ?? []).map(a => a.name).join(', '), shown.artists) ? t.id : shown.id;
+}
+
+/**
  * Convert one page of playlist items to tracks, one per item, so positions match Spotify's.
  * Items that aren't playable tracks (deleted/unavailable entries, episodes) become placeholders
  * (see PLACEHOLDER_PREFIX).
