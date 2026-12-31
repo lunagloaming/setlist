@@ -136,12 +136,34 @@ export class OfflineError extends Error {
   }
 }
 
+/** There is no usable sign-in, and it can't be renewed: the user has to sign in again. */
+export class NotSignedInError extends Error {
+  constructor() {
+    super('Not signed in to Spotify');
+  }
+}
+
 /** Spotify PKCE (authorization code) flow, tokens kept in localStorage. */
 export const SpotifyAuth = {
   /** The current access token if it is still valid, else null. */
   accessToken(): string | null {
     const t = load();
     return stillValid(t) ? t.accessToken : null;
+  },
+
+  /**
+   * An access token to use now: the current one, or a new one if that has run out or is the one
+   * Spotify `refused`. Throws NotSignedInError if the sign-in is over, and another error if Spotify
+   * couldn't be reached to renew it (the sign-in may still be fine).
+   */
+  async token(refused?: string): Promise<string> {
+    const current = this.accessToken();
+    if (current && current !== refused) return current;
+    const r = await this.refresh(refused);
+    if (r === 'network') throw new Error('Spotify unreachable');
+    const renewed = r === 'ok' ? this.accessToken() : null;
+    if (!renewed) throw new NotSignedInError();
+    return renewed;
   },
 
   clear(): void {

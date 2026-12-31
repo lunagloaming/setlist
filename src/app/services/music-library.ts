@@ -21,6 +21,13 @@ export interface ReorderProgress {
   waitSec?: number;
 }
 
+/** The playlist is someone else's, and the user may not change it. */
+export class NotEditableError extends Error {
+  constructor() {
+    super("This playlist can't be changed: it's someone else's");
+  }
+}
+
 /**
  * Seam between the UI and wherever music data lives: SpotifyLibrary in the app (Web API, with
  * IndexedDB caches), DummyLibrary for offline development and tests.
@@ -102,6 +109,7 @@ export abstract class MusicLibrary {
   /**
    * Rearrange a playlist with single-track moves, one request at a time (see util/emotionify
    * reorderMoves for the index conventions). `progress` hears how many are done, and about waits.
+   * Rejects with NotEditableError if the playlist isn't the user's to change.
    */
   abstract reorderTracks(playlistId: string, moves: Move[], progress?: (p: ReorderProgress) => void): Promise<void>;
   /** Index of the first occurrence of a track in a playlist's own order, or -1. */

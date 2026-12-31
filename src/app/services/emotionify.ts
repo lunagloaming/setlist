@@ -6,9 +6,8 @@ import { computed, inject, Injectable, signal } from '@angular/core';
 import { Track } from '../models/track';
 import { EmotionifyDir, emotionifyOrder, insertionIndex, Move, reorderMoves } from '../util/emotionify';
 import { SortValues } from '../util/sort';
-import { MusicLibrary } from './music-library';
+import { MusicLibrary, NotEditableError } from './music-library';
 import { PlaybackState } from './playback-state';
-import { SpotifyApiError } from './spotify-library';
 import { Toasts } from './toasts';
 import { LargePlaylists } from './large-playlists';
 
@@ -116,7 +115,7 @@ export class Emotionify {
       this.set(id, dir);
       this.toasts.show(`${name} is in ${what} order`, TOAST_KEY);
     } catch (err) {
-      const msg = err instanceof SpotifyApiError && err.status === 403
+      const msg = err instanceof NotEditableError
         ? `Can't reorder ${name}: it's someone else's playlist`
         : `Couldn't sort ${name}: ${err instanceof Error ? err.message : String(err)}`;
       console.warn('Emotionify failed:', err);

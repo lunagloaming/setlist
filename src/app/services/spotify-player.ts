@@ -6,9 +6,9 @@ import { inject, Injectable, signal } from '@angular/core';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Track } from '../models/track';
 import { API, colorFor, thumbnail } from './spotify-playlists';
+import { send } from './spotify-api';
 import { Toasts } from './toasts';
 import { logEvent } from '../util/remote-log';
-import { patientFetch } from '../util/patient-fetch';
 
 /** The parts of the Spotify Web Playback SDK we use. */
 interface SdkImage { url: string; width?: number | null; height?: number | null }
@@ -385,7 +385,7 @@ export class SpotifyPlayer {
   private createPlayer(): void {
     const player = new window.Spotify!.Player({
       name: 'Setlist',
-      getOAuthToken: cb => void this.token().then(cb, () => cb('')),
+      getOAuthToken: cb => void SpotifyAuth.token().then(cb, () => cb('')),
     });
     this.player = player;
     // A player that has been replaced (see replace) may still report as it goes: ignore it.
@@ -468,30 +468,12 @@ export class SpotifyPlayer {
     if (ended) this.onEnded(); else this.onState(state);
   }
 
-  private async token(): Promise<string> {
-    let t = SpotifyAuth.accessToken();
-    if (!t) {
-      await SpotifyAuth.refresh();
-      t = SpotifyAuth.accessToken();
-    }
-    if (!t) throw new Error('Not signed in to Spotify');
-    return t;
-  }
-
   /** `latest`: whether the answer still matters; once it doesn't, a failed request isn't repeated. */
-  private async api(method: string, path: string, body: unknown, latest: () => boolean): Promise<Response> {
+  private api(method: string, path: string, body: unknown, latest: () => boolean): Promise<Response> {
     // Rate limited (the limit is shared with the background library downloads): wait it out if short.
     // Playing the same track twice does no harm, so these are repeated after server errors as well.
-    const ask = (token: string) => patientFetch(API + path, {
-      method,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }, { limits: MAX_RATE_LIMIT_RETRIES, maxWaitSec: MAX_RATE_LIMIT_WAIT_SEC, timeoutMs: REQUEST_TIMEOUT_MS, stop: () => !latest() });
-    const token = await this.token();
-    const res = await ask(token);
-    if (res.status !== 401) return res;
-    await SpotifyAuth.refresh(token);
-    return ask(await this.token());
+    return send(API + path, { method, body },
+      { limits: MAX_RATE_LIMIT_RETRIES, maxWaitSec: MAX_RATE_LIMIT_WAIT_SEC, timeoutMs: REQUEST_TIMEOUT_MS, stop: () => !latest() });
   }
 }
 
