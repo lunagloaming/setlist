@@ -203,3 +203,73 @@ describe('SpotifyLibrary when the sign-in runs out during a long load', () => {
     }
   });
 });
+
+describe('SpotifyLibrary edits while Spotify is checked for changes', () => {
+  afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); TestBed.resetTestingModule(); });
+  /** Edit `abc` (add x, or remove b), with a check for changes after it or `during` it; the list shown, and Spotify's. */
+  async function setup(during: boolean, method: string) {
+    localStorage.setItem('setlist.spotify.token', JSON.stringify({ accessToken: 't', expiresAt: Date.now() + 3_600_000 }));
+    const list = ['a', 'b', 'c']; let v = 1; let answer!: () => void; const gate = new Promise<void>(r => (answer = r));
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+      const json = (o: unknown) => new Response(JSON.stringify(o));
+      const head = () => ({ id: 'p', name: 'P', snapshot_id: `s${v}`, owner: { id: 'me' }, images: [], items: { total: list.length } });
+      if (init.method) {
+        const b = JSON.parse(init.body as string);
+        if (init.method === 'POST') list.splice(b.position ?? list.length, 0, b.uris[0].split(':')[2]); else list.splice(b.items[0].positions[0], 1);
+        const s = `s${++v}`;
+        if (during) await gate; // done at Spotify; its answer is slow
+        return json({ snapshot_id: s });
+      }
+      if (url.includes('/me/playlists')) return json({ items: [head()], next: null, total: 1 });
+      if (url.includes('/items')) return json({ items: list.map(t => ({ item: { id: t, name: t, duration_ms: 1000, type: 'track' } })), next: null, total: list.length, offset: 0 });
+      return json(head());
+    });
+    TestBed.configureTestingModule({ providers: [SpotifyLibrary] });
+    const lib = TestBed.inject(SpotifyLibrary);
+    await vi.waitFor(() => expect(lib.sources().length).toBe(1));
+    const tracks = await lib.trackList('p');
+    const edit = method === 'POST' ? lib.insertTrack('p', { ...tracks[0], id: 'x', title: 'x' }, 1) : lib.removeTrack('p', tracks[1], 1);
+    await new Promise(r => setTimeout(r, 20));
+    if (during) { await lib.refreshIfChanged('p'); answer(); }
+    await edit;
+    await lib.refreshIfChanged('p');
+    return { shown: (await lib.trackList('p')).map(t => t.id).join(''), real: list.join('') };
+  }
+  for (const method of ['POST', 'DELETE']) {
+    for (const during of [false, true]) {
+      it(`${method}: makes the edit once with a check ${during ? 'during' : 'after'} it`, async () => {
+        const { shown, real } = await setup(during, method);
+        expect(shown).toBe(real);
+      });
+    }
+  }
+
+  it('puts right a copy with the wrong number of tracks, trying once', async () => {
+    localStorage.setItem('setlist.spotify.token', JSON.stringify({ accessToken: 't', expiresAt: Date.now() + 3_600_000 }));
+    let reads = 0;
+    let real = ['a', 'x', 'b'];
+    let total = 4; // as when a song was added twice to our copy
+    vi.stubGlobal('fetch', async (url: string) => {
+      const json = (o: unknown) => new Response(JSON.stringify(o));
+      const head = { id: 'p', name: 'P', snapshot_id: 's1', owner: { id: 'me' }, images: [], items: { total } };
+      if (url.includes('/me/playlists')) return json({ items: [head], next: null, total: 1 });
+      if (!url.includes('/items')) return json(head);
+      reads++;
+      return json({ items: real.map(t => ({ item: { id: t, name: t, duration_ms: 1000, type: 'track' } })), next: null, total: real.length, offset: 0 });
+    });
+    TestBed.configureTestingModule({ providers: [SpotifyLibrary] });
+    const lib = TestBed.inject(SpotifyLibrary);
+    await vi.waitFor(() => expect(lib.sources().length).toBe(1));
+    real = ['a', 'x', 'x', 'b'];
+    expect((await lib.trackList('p')).length).toBe(4);
+    real = ['a', 'x', 'b'];
+    total = 3;
+    let noticed = 0;
+    expect(await lib.refreshIfChanged('p', { onScreen: [] }, () => noticed++)).toBe(true);
+    expect((await lib.trackList('p')).map(t => t.id)).toEqual(['a', 'x', 'b']);
+    expect(noticed).toBe(0); // nobody changed it
+    total = 7; // Spotify contradicts itself: not again and again
+    expect(await lib.refreshIfChanged('p')).toBe(false);
+    expect(reads).toBe(2);
+  });
+});
