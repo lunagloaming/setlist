@@ -7,17 +7,16 @@ import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
   API, ApiPlaylist, ApiPlaylistItem, FIRST_PAGE_URL, heldItemUrl, isPlaceholder, isPlayableId, latestAdded,
-  originalId, Page, thumbnail, toCached, TrackFeatures, TracksReply,
-  TracksWorkerMessage, WorkerReply, WorkerStart,
+  originalId, Page, thumbnail, toCached, TrackFeatures,
 } from './spotify-playlists';
 import { PlaylistVersions } from './playlist-versions';
+import { LibraryCheck } from './library-check';
 import { TrackCopy, TrackPages } from './track-pages';
 import { AudioFeatures } from './audio-features';
-import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
 import { isPending, pendingTrack, Track } from '../models/track';
 import { Focus, MusicLibrary, NotEditableError, ReorderProgress } from './music-library';
-import { ApiRequest, PACED, rateLimitOf, request, signInAgain, SpotifyApiError } from './spotify-api';
+import { ApiRequest, PACED, rateLimitOf, request, SpotifyApiError } from './spotify-api';
 import { Move } from '../util/emotionify';
 import { Pacer } from '../util/pacer';
 import { Toasts } from './toasts';
@@ -38,9 +37,6 @@ const MAX_RATE_LIMIT_WAIT_SEC = 60;
 const MAX_RATE_LIMIT_RETRIES = 6;
 /** The library check after a page load fetches tracks only of playlists up to this long. */
 const BACKGROUND_MAX_TRACKS = 2000;
-/** Share of the library-check progress bar given to fetching the playlist list (the rest is tracks). */
-const LIST_SHARE = 0.2;
-
 function loadFavourites(): string[] {
   try {
     const v = JSON.parse(localStorage.getItem(FAVOURITES_KEY) ?? '[]');
@@ -123,8 +119,6 @@ export class SpotifyLibrary extends MusicLibrary {
   /** Runtime of each playlist whose tracks are known, valid for the stated snapshot. */
   private readonly runtimes = signal(new Map<string, { snapshotId: string; sec: number; modified: string }>());
   readonly durations = computed(() => new Map([...this.runtimes()].map(([id, r]) => [id, r.sec])));
-  private trackWorker: Worker | null = null;
-  private visible: string[] = [];
   private readonly store: Promise<TrackStore | null> = TrackStore.open().catch(() => null);
   /** Snapshot of each playlist whose tracks are in the persistent store. */
   private persisted = new Map<string, string>();
@@ -136,16 +130,8 @@ export class SpotifyLibrary extends MusicLibrary {
   /** Tracks "removed" from playlists we can't edit; see removeTrack(). */
   private readonly hidden = new HiddenTracks();
 
-  readonly progress = signal<number | null>(null);
-  /** Background track jobs of the current library check, and those finished (or loaded another way). */
-  private trackJobs = new Set<string>();
-  private readonly trackJobsDone = new Set<string>();
-
-  private trackJobDone(id: string): void {
-    if (!this.trackJobs.has(id) || this.trackJobsDone.has(id)) return;
-    this.trackJobsDone.add(id);
-    this.progress.set(LIST_SHARE + (1 - LIST_SHARE) * (this.trackJobsDone.size / this.trackJobs.size));
-  }
+  private readonly check = new LibraryCheck();
+  readonly progress = this.check.progress;
 
   private readonly inFlight = signal(0);
   readonly busy = computed(() => this.inFlight() > 0);
@@ -168,8 +154,7 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   setVisible(ids: string[]): void {
-    this.visible = ids;
-    this.trackWorker?.postMessage({ type: 'priority', ids } satisfies TracksWorkerMessage);
+    this.check.setVisible(ids);
   }
 
   wantFeatures(visible: string[], all: string[]): void {
@@ -586,8 +571,7 @@ export class SpotifyLibrary extends MusicLibrary {
   private async loadTracks(id: string, _snapshotId: string, count: number): Promise<{ tracks: Track[]; save: boolean }> {
     const stored = await this.fromStore(id).catch(() => null);
     if (stored) return { tracks: stored, save: false };
-    this.trackWorker?.postMessage({ type: 'skip', id } satisfies TracksWorkerMessage);
-    this.trackJobDone(id); // the worker drops it; it loads here, as wanted
+    this.check.skip(id); // it loads here, as wanted
     if (count > 0) return { tracks: Array.from({ length: count }, pendingTrack), save: true };
     return { tracks: await this.pages.first(id), save: true };
   }
@@ -618,164 +602,87 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   /**
-   * Once the full list is known, fetch every playlist's tracks in a worker (favourites first,
-   * then in list order), filling the session cache and the runtimes shown in the sidebar. If the
-   * sign-in runs out on the way it is renewed, once, and the rest follows (`renewed`: it was).
+   * Once the full list is known, load every playlist's tracks in the background (favourites first,
+   * then in list order), filling the session cache and the runtimes shown in the sidebar.
    */
-  private async loadAllTracks(renewed = false): Promise<void> {
-    const store = await this.store;
+  private async loadAllTracks(): Promise<void> {
+    await this.during(() => this.check.tracks(() => this.tracksToLoad(), ({ id, snapshotId, sec, modified, tracks }) => {
+      if (this.versions.get(id) !== snapshotId) return; // the playlist has moved on
+      this.recordSeconds(id, snapshotId, sec, modified);
+      if (!tracks) {
+        this.persisted.set(id, snapshotId); // read back from IndexedDB when opened
+      } else if (this.details.get(id)?.snapshotId !== snapshotId) {
+        this.hold(id, snapshotId, Promise.resolve({ tracks, save: false }));
+      }
+    }));
+  }
+
+  /** The playlists whose tracks aren't in memory or saved in their current version. */
+  private async tracksToLoad(): Promise<{ id: string; snapshotId: string }[]> {
     // List is final: drop persisted playlists that are gone or changed, then pick up the rest.
-    await store?.prune(this.versions.all()).catch(() => {});
+    await (await this.store)?.prune(this.versions.all()).catch(() => {});
     await this.loadPersisted();
-    const token = SpotifyAuth.accessToken();
-    if (!token) return;
     const fav = new Map(this.favouriteIds().map((id, i) => [id, i]));
     // Long playlists are left out: they load page by page as they are viewed (see loadTracks), and
     // fetching thousands of tracks nobody is looking at costs requests and memory for a runtime.
     const counts = new Map(this.all().map(p => [p.id, p.trackCount ?? 0]));
-    const jobs = [...this.versions.all()]
+    return [...this.versions.all()]
       .filter(([id, snapshotId]) =>
         this.details.get(id)?.snapshotId !== snapshotId && this.persisted.get(id) !== snapshotId
         && (counts.get(id) ?? 0) <= BACKGROUND_MAX_TRACKS)
       .map(([id, snapshotId], i) => ({ id, snapshotId, rank: fav.get(id) ?? fav.size + i }))
       .sort((a, b) => a.rank - b.rank)
       .map(({ id, snapshotId }) => ({ id, snapshotId }));
-    if (!jobs.length) return this.progress.set(null);
-    this.trackJobs = new Set(jobs.map(j => j.id));
-    this.trackJobsDone.clear();
-    this.progress.set(LIST_SHARE);
+  }
 
-    const refused = await new Promise<boolean>(resolve => {
-      const worker = new Worker(new URL('../workers/tracks.worker', import.meta.url), { type: 'module' });
-      this.trackWorker = worker;
-      this.inFlight.update(n => n + 1);
-      const finish = (unauthorized = false) => {
-        worker.terminate();
-        if (this.trackWorker === worker) this.trackWorker = null;
-        this.inFlight.update(n => n - 1);
-        this.trackJobs = new Set();
-        this.progress.set(null);
-        resolve(unauthorized);
-      };
-      worker.onmessage = ({ data }: MessageEvent<TracksReply>) => {
-        switch (data.type) {
-          case 'tracks': {
-            const { id, snapshotId, sec, modified, tracks } = data;
-            this.trackJobDone(id);
-            if (this.versions.get(id) !== snapshotId) break; // the playlist has moved on
-            this.recordSeconds(id, snapshotId, sec, modified);
-            if (!tracks) {
-              this.persisted.set(id, snapshotId); // read back from IndexedDB when opened
-            } else if (this.details.get(id)?.snapshotId !== snapshotId) {
-              this.hold(id, snapshotId, Promise.resolve({ tracks, save: false }));
-            }
-            break;
-          }
-          case 'done':
-            finish();
-            break;
-          case 'unauthorized':
-            finish(true);
-            break;
-          case 'error':
-            console.warn('Background track load failed', data.message);
-            finish();
-            break;
-        }
-      };
-      worker.onerror = e => {
-        console.warn('Background track worker failed', e.message);
-        finish();
-      };
-      worker.postMessage({ type: 'start', token, jobs, visible: this.visible } satisfies TracksWorkerMessage);
-    });
-    if (refused && !renewed && await SpotifyAuth.refresh(token) === 'ok') await this.loadAllTracks(true);
+  /** Run a job, counting it as under way (see busy). */
+  private async during(job: () => Promise<void>): Promise<void> {
+    this.inFlight.update(n => n + 1);
+    try {
+      await job();
+    } finally {
+      this.inFlight.update(n => n - 1);
+    }
+  }
+
+  /** The list of playlists: the saved one straight away, then as Spotify has it; then their tracks. */
+  private async loadPlaylists(): Promise<void> {
+    try {
+      await this.during(() => this.loadList());
+    } catch (err) {
+      this.check.end();
+      throw err;
+    }
+    void this.loadAllTracks()
+      .catch(err => console.warn('Background track load failed', err))
+      .finally(() => this.check.end());
   }
 
   /**
    * Foreground: the cache, then the first page (what the user can see) on the main thread.
    * Background: all remaining pages and the cache write run in a Web Worker.
    */
-  private async loadPlaylists(): Promise<void> {
-    this.inFlight.update(n => n + 1);
-    try {
-      const cache = await PlaylistCache.open();
-      // Show the cached list straight away; it is replaced once the full list is in.
-      const cached = (await cache?.all().catch(() => [])) ?? [];
-      if (cached.length) {
-        this.setList(cached);
-        void this.loadPersisted();
-      }
-
-      const seen = new Set<string>();
-      this.progress.set(0);
-      const firstPage = await request<Page<ApiPlaylist>>(FIRST_PAGE_URL);
-      const first = toCached(firstPage, seen);
-      const total = firstPage.total ?? 0;
-      const listProgress = (n: number) => this.progress.set(total ? LIST_SHARE * Math.min(1, n / total) : 0);
-      listProgress(first.length);
-      if (!cached.length) this.setList(first);
-      if (!firstPage.next) {
-        this.setList(first);
-        await cache?.sync(first).catch(err => console.warn('Playlist cache write failed', err));
-        void this.loadAllTracks()
-          .catch(err => console.warn('Background track load failed', err))
-          .finally(() => { if (!this.trackJobs.size) this.progress.set(null); });
-        return;
-      }
-
-      const token = SpotifyAuth.accessToken();
-      if (!token) throw new Error('No access token for background load');
-      await this.loadRest(token, firstPage.next, first, !cached.length, listProgress);
-      void this.loadAllTracks()
-          .catch(err => console.warn('Background track load failed', err))
-          .finally(() => { if (!this.trackJobs.size) this.progress.set(null); });
-    } catch (err) {
-      this.progress.set(null);
-      throw err;
-    } finally {
-      this.inFlight.update(n => n - 1);
+  private async loadList(): Promise<void> {
+    const cache = await PlaylistCache.open();
+    const cached = (await cache?.all().catch(() => [])) ?? [];
+    if (cached.length) {
+      this.setList(cached);
+      void this.loadPersisted();
     }
-  }
-
-  private loadRest(token: string, next: string, first: CachedPlaylist[], progressive: boolean,
-    loaded: (n: number) => void, renewed = false): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const worker = new Worker(new URL('../workers/playlists.worker', import.meta.url), { type: 'module' });
-      const fresh = [...first];
-      const finish = (fn: () => void) => {
-        worker.terminate();
-        fn();
-      };
-      worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
-        switch (data.type) {
-          case 'page':
-            fresh.push(...data.items);
-            loaded(fresh.length);
-            // With nothing cached, fill the list in as pages arrive.
-            if (progressive) this.setList(fresh);
-            break;
-          case 'done':
-            this.setList(fresh);
-            finish(resolve);
-            break;
-          case 'unauthorized':
-            // Renew the sign-in and start over, once; only if it is really over, sign in again.
-            finish(() => void SpotifyAuth.refresh(token).then(r => {
-              const fresh = SpotifyAuth.accessToken();
-              if (r === 'ok' && fresh && !renewed) return this.loadRest(fresh, next, first, progressive, loaded, true);
-              if (r === 'rejected') return signInAgain<void>();
-              throw new Error('Spotify unreachable');
-            }).then(resolve, reject));
-            break;
-          case 'error':
-            finish(() => reject(new Error(data.message)));
-            break;
-        }
-      };
-      worker.onerror = e => finish(() => reject(new Error(e.message)));
-      worker.postMessage({ token, next, first } satisfies WorkerStart);
-    });
+    this.check.listProgress(0, 0);
+    const page = await request<Page<ApiPlaylist>>(FIRST_PAGE_URL);
+    const first = toCached(page, new Set());
+    this.check.listProgress(first.length, page.total ?? 0);
+    if (!cached.length || !page.next) this.setList(first);
+    if (!page.next) {
+      await cache?.sync(first).catch(err => console.warn('Playlist cache write failed', err));
+      return;
+    }
+    this.setList(await this.check.list(first, page.next, soFar => {
+      this.check.listProgress(soFar.length, page.total ?? 0);
+      // With nothing cached, fill the list in as pages arrive.
+      if (!cached.length) this.setList(soFar);
+    }));
   }
 
   private readonly pacer = new Pacer({
