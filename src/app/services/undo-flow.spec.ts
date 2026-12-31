@@ -58,13 +58,13 @@ describe('move, undo, then previous', () => {
     const actions = TestBed.inject(TrackActions);
     runInInjectionContext(TestBed.inject(Injector), () => effect(() => state.setDisplayed(state.selected()?.id ?? null,
       sortTracks(state.shownTracks(), state.sortFor(state.selectedId()), state.sortValues())))); // as the mobile interface does
+    const settle = async () => { for (let i = 0; i < 5; i++) { TestBed.tick(); await new Promise(r => setTimeout(r, 5)); } };
+    await state.startPlaylist('src');
     if (sort) {
       if (sort === 'added' && !TestBed.inject(TableColumns).shown().added) TestBed.inject(TableColumns).toggle('added');
       state.sort.set({ key: sort, dir: 'asc' });
       expect(state.effectiveSort()?.key).toBe(sort);
     }
-    const settle = async () => { for (let i = 0; i < 5; i++) { TestBed.tick(); await new Promise(r => setTimeout(r, 5)); } };
-    await state.startPlaylist('src');
     await settle();
     state.next();
     await settle();

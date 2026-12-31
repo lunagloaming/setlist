@@ -74,7 +74,7 @@ works by playing a sound too quiet to hear alongside the music. These settings s
 
 Favourites are kept in each browser, so a new phone starts without any. If you have a cloud backup, Setlist offers to
 restore it shortly after you sign in. The track table, sorting, columns and Emotionify are only in the desktop interface;
-a sort you chose there still decides the order in which tracks play.
+choosing a playlist on a phone turns off any sort, so it plays in its own order.
 
 ### Playing music
 

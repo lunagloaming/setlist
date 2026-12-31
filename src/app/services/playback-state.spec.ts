@@ -311,15 +311,24 @@ describe('PlaybackState with tracks still to load', () => {
 describe('PlaybackState startPlaylist', () => {
   const list = (id: string, tracks: Track[]) => ({ id, name: id, owner: '', color: '#000', trackIds: [], tracks, durationSec: 0 }) as PlaylistDetail;
 
-  it('plays from the first track in the sort in effect, and next follows', async () => {
-    const { state, plays, library } = setup();
-    library.getPlaylist = (async () => list('p', [track('1', 'b'), track('2', 'a'), track('3', 'c')])) as never;
+  it('turns off any sort, for good, and plays in the playlist\'s own order', async () => {
+    const { state, plays, library, open } = setup();
+    const p = list('p', [track('1', 'b'), track('2', 'a'), track('3', 'c')]);
+    library.getPlaylist = (async () => p) as never;
     state.cycleSort('title');
     await state.startPlaylist('p');
-    expect(plays).toEqual([{ id: '2', posMs: 0 }]);
+    expect(plays).toEqual([{ id: '1', posMs: 0 }]);
     expect(state.playingFrom).toBe('p');
+    expect(state.sort()).toBeNull();
+    expect(localStorage.getItem('setlist.sort')).toBe('null');
     state.next();
-    expect(state.current()?.id).toBe('1');
+    expect(state.current()?.id).toBe('2');
+
+    state.cycleSort('title'); // on the playlist already playing too
+    open('p', p.tracks);
+    await state.startPlaylist('p');
+    expect(state.queue().map(t => t.id)).toEqual(['1', '2', '3']);
+    expect(state.current()?.id).toBe('2');
   });
 
   it('fetches the first track of a long playlist before playing it', async () => {

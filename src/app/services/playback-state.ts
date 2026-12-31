@@ -620,12 +620,14 @@ export class PlaybackState {
   private startSeq = 0;
 
   /**
-   * Open a playlist and play it from its first track (in the sort in effect), or, if it is the one
-   * playing already, carry on where it is; `restart` starts that one from the top too. For the
-   * mobile interface, where choosing a playlist plays it: there is no table to pick a track from.
+   * Open a playlist and play it from its first track, or, if it is the one playing already, carry on
+   * where it is; `restart` starts that one from the top too. For the mobile interface, where choosing
+   * a playlist plays it: there is no table to pick a track from. It shows no sort either, so any sort
+   * (chosen on the desktop, or restored from a backup) is turned off: playlists play in their own order.
    */
   async startPlaylist(id: string, restart = false): Promise<void> {
     const seq = ++this.startSeq;
+    if (this.sort()) this.setSort(null);
     if (!restart && this.current() && this.playingFrom === id) {
       if (!this.isPlaying()) this.resumePlayback();
       return;
@@ -633,9 +635,7 @@ export class PlaybackState {
     if (this.selectedId() !== id || !this.selected()?.tracks.length) void this.select(id);
     const first = async () => {
       const tracks = (await this.library.getPlaylist(id)).tracks;
-      const sort = this.sortFor(id);
-      if (sort) await this.library.loadCachedFeatures(tracks.map(t => t.id));
-      return { tracks, track: sortTracks(tracks, sort, this.sortValues()).find(t => !t.unavailable) };
+      return { tracks, track: tracks.find(t => !t.unavailable) };
     };
     try {
       let top = await first();
