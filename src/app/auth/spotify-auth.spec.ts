@@ -2,7 +2,7 @@
  * Copyright © 2026 Luna Gloaming
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
-import { SpotifyAuth } from './spotify-auth';
+import { OfflineError, SpotifyAuth } from './spotify-auth';
 
 describe('SpotifyAuth.handleCallback', () => {
   const realFetch = globalThis.fetch;
@@ -31,6 +31,15 @@ describe('SpotifyAuth.handleCallback', () => {
   it('otherwise leaves a clean address', async () => {
     expect(await comeBack(null)).toBe(true);
     expect(location.search).toBe('');
+  });
+
+  it('counts as offline, not as a crash or a refusal, when Spotify cannot be reached or has trouble', async () => {
+    globalThis.fetch = (async () => { throw new TypeError('Failed to fetch'); }) as typeof fetch;
+    await expect(comeBack(null)).rejects.toBeInstanceOf(OfflineError);
+    globalThis.fetch = (async () => new Response('{}', { status: 503 })) as typeof fetch;
+    await expect(comeBack(null)).rejects.toBeInstanceOf(OfflineError);
+    globalThis.fetch = (async () => new Response('{}', { status: 400 })) as typeof fetch;
+    expect(await comeBack(null)).toBe(false);
   });
 });
 

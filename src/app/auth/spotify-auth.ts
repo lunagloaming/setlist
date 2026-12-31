@@ -15,7 +15,7 @@ const SKEW_MS = 60_000;
 /** Only one tab renews the sign-in at a time; wait this long for another one before going ahead anyway. */
 const LOCK_NAME = 'setlist.spotify.refresh';
 const LOCK_WAIT_MS = 8_000;
-/** Spotify not answering a renewal: give up (iOS can leave a request hanging after a suspension). */
+/** Spotify not answering a renewal or a sign-in: give up (iOS can leave a request hanging after a suspension). */
 const REFRESH_TIMEOUT_MS = 12_000;
 
 interface StoredToken {
@@ -170,7 +170,11 @@ export const SpotifyAuth = {
     location.assign(url);
   },
 
-  /** If this page load is Spotify's redirect back, exchange the code. Returns true if a token was obtained. */
+  /**
+   * If this page load is Spotify's redirect back, exchange the code. Returns true if a token was obtained.
+   * Throws OfflineError if Spotify can't be reached or has trouble: the code is spent, so trying again
+   * goes by the sign-in page, which sends a user who has just approved straight back.
+   */
   async handleCallback(): Promise<boolean> {
     const q = new URLSearchParams(location.search);
     if (!q.has('code') && !q.has('error')) return false;
@@ -183,15 +187,23 @@ export const SpotifyAuth = {
       logEvent('auth', { what: 'sign-in not completed', error: q.get('error'), pending: !!pending, stateMatches: q.get('state') === pending?.state });
       return false;
     }
-    const res = await tokenRequest({
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: SPOTIFY_REDIRECT_URI,
-      code_verifier: pending.verifier,
-    });
-    if (!res.ok) return false;
-    save(await res.json());
-    return true;
+    try {
+      const res = await tokenRequest({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: SPOTIFY_REDIRECT_URI,
+        code_verifier: pending.verifier,
+      }, AbortSignal.timeout(REFRESH_TIMEOUT_MS));
+      if (res.ok) {
+        save(await res.json());
+        return true;
+      }
+      logEvent('auth', { what: 'sign-in', status: res.status });
+      if (res.status === 400 || res.status === 401) return false; // refused: sign in afresh
+    } catch (err) {
+      logEvent('auth', { what: 'sign-in', error: String(err) });
+    }
+    throw new OfflineError();
   },
 
   /**

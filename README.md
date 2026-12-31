@@ -254,8 +254,8 @@ also written to the browser's developer console.
 ### Diagnostic log
 
 Where the site's owner runs the log service (`log-server/`), Setlist sends it what goes wrong in your browser: failed
-requests and Spotify's answers to them, sign-in problems, player events including the ids of tracks played, messages
-shown, the browser's name and version, and how many requests were made. It never sends your sign-in, and names of
+requests and Spotify's answers to them, sign-in problems, player events including the ids of tracks played, changes to
+playlists (the ids of the playlist and track, the position and the number of tracks), messages shown, the browser's name and version, and how many requests were made. It never sends your sign-in, and names of
 playlists in quotes are left out of messages. Without the service, nothing is collected.
 
 ## Building and installing

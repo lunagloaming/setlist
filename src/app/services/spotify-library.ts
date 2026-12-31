@@ -6,7 +6,7 @@ import { Injectable, signal, computed, inject } from '@angular/core';
 import { PlaylistCache, CachedPlaylist } from './playlist-cache';
 import { isCurrent, TrackStore } from './track-store';
 import {
-  API, ApiAudioFeatures, isPlaceholder, isPlayableId, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, ITEMS_PAGE, latestAdded, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, PagesReply, PagesWorkerMessage, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
+  API, ApiAudioFeatures, isPlaceholder, isPlayableId, ApiPlaylist, AUDIO_FEATURES_URL, FeatureRecord, FEATURES_BATCH, toFeatures, ApiPlaylistItem, FIRST_PAGE_URL, heldItemUrl, ITEMS_PAGE, latestAdded, originalId, Page, playlistItemsUrl, toCached, toTracks, thumbnail, TrackFeatures, FeaturesReply, FeaturesRequest, PagesReply, PagesWorkerMessage, TracksReply, TracksWorkerMessage, WorkerReply, WorkerStart,
 } from './spotify-playlists';
 import { SpotifyAuth } from '../auth/spotify-auth';
 import { Playlist, PlaylistDetail } from '../models/playlist';
@@ -18,6 +18,7 @@ import { Limiter } from '../util/limiter';
 import { isBrokenPage, isPassing, PASSING_WAITS_MS } from '../util/patient-fetch';
 import { reconcile } from '../util/reconcile';
 import { Toasts } from './toasts';
+import { logEvent } from '../util/remote-log';
 import { HiddenTracks } from './hidden-tracks';
 
 const FAVOURITES_KEY = 'setlist.favourites';
@@ -35,6 +36,12 @@ const MAX_RATE_LIMIT_RETRIES = 6;
 /** An ordinary request waits out this many rate limits, if each wait is at most so long. */
 const SHORT_LIMIT_RETRIES = 3;
 const SHORT_LIMIT_WAIT_SEC = 15;
+/**
+ * Give up on a request after this long: edits wait their turn, so one that never answers (iOS can
+ * leave a request hanging after a suspension) must not hold up the rest. An edit given up on may have
+ * been made; the next check for changes then finds it.
+ */
+const REQUEST_TIMEOUT_MS = 20_000;
 /** The library check after a page load fetches tracks only of playlists up to this long. */
 const BACKGROUND_MAX_TRACKS = 2000;
 /** A playlist up to this many pages long is refetched whole when it changes (see checkForChange). */
@@ -147,6 +154,50 @@ export class SpotifyLibrary extends MusicLibrary {
   private isSuperseded(id: string, snapshotId: string): boolean {
     return this.superseded.get(id)?.has(snapshotId) ?? false;
   }
+  /**
+   * Edits of ours under way, per playlist. Spotify may have made one already while its answer is still
+   * coming: a list read meanwhile can hold it, and applying the edit to that list would make it twice.
+   * So nothing read from Spotify replaces a playlist's copy until its edits are done.
+   */
+  private readonly editing = new Map<string, number>();
+
+  /** Do an edit of a playlist (see `editing`) and log what became of it. `info`: filled in on the way. */
+  private async edit<T>(what: string, id: string, job: (info: Record<string, unknown>) => Promise<T>): Promise<T> {
+    const count = () => this.details.get(id)?.list?.length;
+    const info: Record<string, unknown> = {};
+    const from = this.snapshots.get(id), before = count(), started = Date.now();
+    this.editing.set(id, (this.editing.get(id) ?? 0) + 1);
+    try {
+      return await job(info);
+    } catch (err) {
+      info['error'] = err instanceof SpotifyApiError ? err.status : String(err);
+      throw err;
+    } finally {
+      const left = this.editing.get(id)! - 1;
+      if (left) this.editing.set(id, left); else this.editing.delete(id);
+      logEvent('edit', { what, playlistId: id, ...info, from, to: this.snapshots.get(id), before, after: count(), ms: Date.now() - started });
+    }
+  }
+
+  /** Copies found to have the wrong number of tracks (playlist id and snapshot): put right once each. */
+  private readonly miscounted = new Set<string>();
+
+  /**
+   * Our copy is for the snapshot Spotify has, but not as long as Spotify says (`total`): something went
+   * wrong with an edit. Without this it would stay so until the playlist's next change.
+   */
+  private async isMiscounted(id: string, snapshotId: string, total: number | undefined): Promise<boolean> {
+    const entry = this.details.get(id);
+    await entry?.tracks.catch(() => {});
+    const ours = entry?.list?.length;
+    const key = `${id} ${snapshotId}`;
+    if (total === undefined || ours === undefined || ours === total || this.miscounted.has(key)) return false;
+    if (this.details.get(id) !== entry || this.editing.has(id)) return false;
+    this.miscounted.add(key);
+    logEvent('mismatch', { playlistId: id, snapshotId, ours, spotify: total });
+    return true;
+  }
+
   /**
    * Session-only track cache. An entry is used only while its snapshotId equals the playlist's
    * current one, so a changed playlist can never be shown from an old copy.
@@ -472,7 +523,8 @@ export class SpotifyLibrary extends MusicLibrary {
   /**
    * Fetch many pages of a playlist in a worker (requests and parsing off the main thread; see
    * workers/pages.worker), filling them in as they arrive. Pages already on their way aren't
-   * asked for again. Resolves once all are in; rejects if the worker failed.
+   * asked for again. If the sign-in runs out on the way, it is renewed and a new worker does the rest.
+   * Resolves once all are in; rejects if the worker failed.
    */
   private async bulkPages(id: string, entry: Entry, numbers: number[]): Promise<void> {
     entry.pages ??= new Map();
@@ -493,11 +545,11 @@ export class SpotifyLibrary extends MusicLibrary {
       job.catch(() => { if (pages.get(n) === job) pages.delete(n); }); // asked again, it tries again
     }
     this.countPages(id, todo.length, 0);
-    const worker = new Worker(new URL('../workers/pages.worker', import.meta.url), { type: 'module' });
-    const bulk = { worker, left: new Set(todo) };
+    const newWorker = () => new Worker(new URL('../workers/pages.worker', import.meta.url), { type: 'module' });
+    const bulk = { worker: newWorker(), left: new Set(todo) };
     entry.bulk = bulk;
     const finish = (err?: Error) => {
-      worker.terminate();
+      bulk.worker.terminate();
       if (entry.bulk === bulk) entry.bulk = undefined;
       this.countPages(id, 0, waiting.size);
       for (const w of waiting.values()) {
@@ -505,9 +557,29 @@ export class SpotifyLibrary extends MusicLibrary {
       }
       waiting.clear();
     };
-    worker.onmessage = ({ data }: MessageEvent<PagesReply>) => {
+    /** The sign-in was renewed and no page has come since: refused again, renewing is no use. */
+    let renewed = false;
+    const renew = async (refused: string) => {
+      const ok = !renewed && await SpotifyAuth.refresh(refused) === 'ok';
+      const fresh = SpotifyAuth.accessToken();
+      if (this.details.get(id) !== entry) return finish(); // as for a page, below
+      if (!ok || !fresh) return finish(new Error("Couldn't renew the Spotify sign-in"));
+      renewed = true;
+      bulk.worker = newWorker();
+      begin(fresh);
+    };
+    const begin = (token: string) => {
+      const { worker } = bulk;
+      worker.onmessage = ({ data }: MessageEvent<PagesReply>) => {
+        receive(data, token);
+      };
+      worker.onerror = e => finish(new Error(e.message || 'The page loader failed'));
+      worker.postMessage({ type: 'start', token, id, offsets: [...bulk.left].map(n => n * ITEMS_PAGE) } satisfies PagesWorkerMessage);
+    };
+    const receive = (data: PagesReply, token: string) => {
       switch (data.type) {
         case 'page': {
+          renewed = false;
           const n = data.offset / ITEMS_PAGE;
           bulk.left.delete(n);
           // A newer copy replaced this one meanwhile: it asks for itself; stop fetching for this one.
@@ -522,16 +594,15 @@ export class SpotifyLibrary extends MusicLibrary {
           finish();
           break;
         case 'unauthorized':
-          void SpotifyAuth.refresh(token); // asked again, the next worker has the new token
-          finish(new Error('The Spotify sign-in expired; trying again'));
+          bulk.worker.terminate();
+          void renew(token);
           break;
         case 'error':
           finish(new Error(data.message));
           break;
       }
     };
-    worker.onerror = e => finish(new Error(e.message || 'The page loader failed'));
-    worker.postMessage({ type: 'start', token, id, offsets: todo.map(n => n * ITEMS_PAGE) } satisfies PagesWorkerMessage);
+    begin(token);
     await Promise.all([...already, ...todo.map(n => pages.get(n)!)]);
   }
 
@@ -603,17 +674,25 @@ export class SpotifyLibrary extends MusicLibrary {
   private async checkForChange(id: string, focus: Focus, noticed?: () => void): Promise<boolean> {
     const known = this.snapshots.get(id);
     if (known === undefined) return false;
-    const fields = 'snapshot_id,name,images,owner(id,display_name)';
-    const r = await this.get<Pick<ApiPlaylist, 'snapshot_id' | 'name' | 'images' | 'owner'>>(
+    const fields = 'snapshot_id,name,images,owner(id,display_name),items(total),tracks(total)';
+    const r = await this.get<Pick<ApiPlaylist, 'snapshot_id' | 'name' | 'images' | 'owner' | 'items' | 'tracks'>>(
       `${API}/playlists/${encodeURIComponent(id)}?fields=${encodeURIComponent(fields)}`,
     );
     console.debug('[setlist] checked playlist for changes', { id, held: known, spotify: r.snapshot_id });
     // A local edit (applyChange) moved the snapshot on while we asked: that one is newer.
-    if (this.snapshots.get(id) !== known || r.snapshot_id === known) return false;
+    if (this.snapshots.get(id) !== known) return false;
+    const total = (r.items ?? r.tracks)?.total;
+    const miscounted = r.snapshot_id === known && await this.isMiscounted(id, known, total);
+    if (r.snapshot_id === known && !miscounted) return false;
     // Spotify hasn't caught up with our own edit yet: what we hold is newer.
     if (this.isSuperseded(id, r.snapshot_id)) return false;
+    const before = this.details.get(id)?.list?.length;
+    const log = (result: string, after?: number) =>
+      logEvent('change', { playlistId: id, from: known, to: r.snapshot_id, before, spotify: total, after, result });
+    // Most likely that edit itself (see `editing`); if not, the next check finds it.
+    if (this.editing.has(id)) { log('put off: an edit is under way'); return false; }
     console.debug('[setlist] playlist changed on Spotify', { id, from: known, to: r.snapshot_id });
-    noticed?.();
+    if (!miscounted) noticed?.();
     // Refetch only the pages that matter now and make the new copy from them; the rest go back to
     // pending, to load again when shown or otherwise needed. Until then the old copy stays in use.
     const held = this.details.get(id);
@@ -623,7 +702,11 @@ export class SpotifyLibrary extends MusicLibrary {
       return undefined;
     });
     // Our own edit moved the snapshot on meanwhile: that copy is newer (the next check gets the rest).
-    if (this.snapshots.get(id) !== known) return false;
+    // Or it is about to.
+    if (this.snapshots.get(id) !== known || this.editing.has(id)) { log('dropped: edited meanwhile'); return false; }
+    // Nothing to put a wrong copy right with: loading it again would only find the same one, saved.
+    if (miscounted && !merged) { log('could not be put right'); return false; }
+    log(miscounted ? 'put right' : 'taken over', merged?.length);
     this.snapshots.set(id, r.snapshot_id);
     this.runtimes.update(m => { const n = new Map(m); n.delete(id); return n; });
     if (merged) this.hold(id, r.snapshot_id, Promise.resolve({ tracks: merged, save: true }));
@@ -756,28 +839,31 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   async reorderTracks(playlistId: string, moves: Move[], progress?: (p: ReorderProgress) => void): Promise<void> {
-    if (!moves.length) return;
-    this.pacer.reset();
-    const tracks = [...(await this.allTracks(playlistId))];
-    let snapshot = this.snapshots.get(playlistId);
-    const total = moves.length;
-    let done = 0;
-    try {
-      for (const m of moves) {
-        const r = await this.paced<{ snapshot_id: string }>(itemsUrl(playlistId), {
-          method: 'PUT',
-          body: { range_start: m.rangeStart, insert_before: m.insertBefore, range_length: 1, ...(snapshot && { snapshot_id: snapshot }) },
-        }, waitSec => progress?.({ done, total, waitSec }));
-        this.supersede(playlistId, snapshot, r.snapshot_id);
-        snapshot = r.snapshot_id;
-        const [t] = tracks.splice(m.rangeStart, 1);
-        tracks.splice(m.insertBefore > m.rangeStart ? m.insertBefore - 1 : m.insertBefore, 0, t);
-        progress?.({ done: ++done, total });
+    return this.edit('reorder', playlistId, async info => {
+      if (!moves.length) return;
+      this.pacer.reset();
+      const tracks = [...(await this.allTracks(playlistId))];
+      let snapshot = this.snapshots.get(playlistId);
+      const total = moves.length;
+      info['moves'] = total;
+      let done = 0;
+      try {
+        for (const m of moves) {
+          const r = await this.paced<{ snapshot_id: string }>(itemsUrl(playlistId), {
+            method: 'PUT',
+            body: { range_start: m.rangeStart, insert_before: m.insertBefore, range_length: 1, ...(snapshot && { snapshot_id: snapshot }) },
+          }, waitSec => progress?.({ done, total, waitSec }));
+          this.supersede(playlistId, snapshot, r.snapshot_id);
+          snapshot = r.snapshot_id;
+          const [t] = tracks.splice(m.rangeStart, 1);
+          tracks.splice(m.insertBefore > m.rangeStart ? m.insertBefore - 1 : m.insertBefore, 0, t);
+          progress?.({ done: ++done, total });
+        }
+      } finally {
+        // Whatever got done is on Spotify now: keep our copy in step, even after a failure part-way.
+        if (done && snapshot) await this.applyChange(playlistId, snapshot, () => tracks).catch(() => {});
       }
-    } finally {
-      // Whatever got done is on Spotify now: keep our copy in step, even after a failure part-way.
-      if (done && snapshot) await this.applyChange(playlistId, snapshot, () => tracks).catch(() => {});
-    }
+    });
   }
 
   /** Found among the tracks fetched so far; only if it isn't there, the rest are fetched to be sure. */
@@ -789,56 +875,86 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   async appendTrack(playlistId: string, track: Track): Promise<number> {
-    const position = (await this.knownTracks(playlistId)).length;
-    const added = { ...track, addedAt: new Date().toISOString() };
-    const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
-      method: 'POST',
-      body: { uris: [trackUri(track)] },
+    return this.edit('append', playlistId, async info => {
+      const position = (await this.knownTracks(playlistId)).length;
+      Object.assign(info, { trackId: track.id, position });
+      const added = { ...track, addedAt: new Date().toISOString() };
+      const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+        method: 'POST',
+        body: { uris: [trackUri(track)] },
+      });
+      await this.applyChange(playlistId, r.snapshot_id, ts => [...ts, added]);
+      return position;
     });
-    await this.applyChange(playlistId, r.snapshot_id, ts => [...ts, added]);
-    return position;
   }
 
   async insertTrack(playlistId: string, track: Track, position: number, restore = false): Promise<void> {
-    const tracks = await this.knownTracks(playlistId);
-    const at = Math.max(0, Math.min(position, tracks.length));
-    const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
-      method: 'POST',
-      body: { uris: [trackUri(track)], position: at },
-    });
-    // Spotify dates the entry now, wherever the track came from. One put back by an undo keeps its
-    // date in our copy, or a list sorted by date would show it at the far end instead of its place.
-    const added = { ...track, addedAt: (restore && track.addedAt) || new Date().toISOString() };
-    await this.applyChange(playlistId, r.snapshot_id, ts => {
-      const next = [...ts];
-      next.splice(Math.min(at, ts.length), 0, added);
-      return next;
+    return this.edit('insert', playlistId, async info => {
+      const tracks = await this.knownTracks(playlistId);
+      const at = Math.max(0, Math.min(position, tracks.length));
+      Object.assign(info, { trackId: track.id, position: at, restore });
+      const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+        method: 'POST',
+        body: { uris: [trackUri(restore ? { ...track, id: this.originals.get(track.id) ?? track.id } : track)], position: at },
+      });
+      // Spotify dates the entry now, wherever the track came from. One put back by an undo keeps its
+      // date in our copy, or a list sorted by date would show it at the far end instead of its place.
+      const added = { ...track, addedAt: (restore && track.addedAt) || new Date().toISOString() };
+      await this.applyChange(playlistId, r.snapshot_id, ts => {
+        const next = [...ts];
+        next.splice(Math.min(at, ts.length), 0, added);
+        return next;
+      });
     });
   }
 
   async removeTrack(playlistId: string, track: Track, position: number): Promise<'removed' | 'hidden'> {
-    let tracks = await this.knownTracks(playlistId);
-    if (tracks[position]?.id !== track.id && !tracks.some(t => t.id === track.id)) tracks = await this.allTracks(playlistId);
-    // The occurrence we expect; failing that, the last one (a track we appended sits at the end).
-    const at = tracks[position]?.id === track.id ? position : tracks.map(t => t.id).lastIndexOf(track.id);
-    if (at < 0) return 'removed';
-    const item = { uri: trackUri(track), positions: [at] };
-    // `tracks` is the older field name and `items` the newer; Spotify ignores the one it doesn't know.
-    let r: { snapshot_id: string };
+    return this.edit('remove', playlistId, async info => {
+      let tracks = await this.knownTracks(playlistId);
+      if (tracks[position]?.id !== track.id && !tracks.some(t => t.id === track.id)) tracks = await this.allTracks(playlistId);
+      // The occurrence we expect; failing that, the last one (a track we appended sits at the end).
+      const at = tracks[position]?.id === track.id ? position : tracks.map(t => t.id).lastIndexOf(track.id);
+      Object.assign(info, { trackId: track.id, position: at, copies: tracks.filter(t => t.id === track.id).length });
+      if (at < 0) return 'removed';
+      const held = await this.original(playlistId, track, at);
+      if (held.id !== track.id) info['original'] = held.id;
+      const item = { uri: trackUri(held), positions: [at] };
+      // `tracks` is the older field name and `items` the newer; Spotify ignores the one it doesn't know.
+      let r: { snapshot_id: string };
+      try {
+        r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
+          method: 'DELETE',
+          body: { tracks: [item], items: [item], snapshot_id: this.snapshots.get(playlistId) },
+        });
+      } catch (err) {
+        // Forbidden: not ours, and we aren't a collaborator (Spotify doesn't say which playlists we
+        // can edit, so trying is the only way to find out). Hide it on our side instead.
+        if (!(err instanceof SpotifyApiError) || err.status !== 403) throw err;
+        this.hidden.hide(playlistId, track.id);
+        info['hidden'] = true;
+        return 'hidden';
+      }
+      await this.applyChange(playlistId, r.snapshot_id, ts => ts.filter((_, i) => i !== at));
+      return 'removed';
+    });
+  }
+
+  /** Tracks shown in place of others (see heldItemUrl), and the ids of those: an undo puts back the original. */
+  private readonly originals = new Map<string, string>();
+
+  /** `track`, shown at `at` in a playlist, as the playlist holds it. If Spotify can't say, as shown. */
+  private async original(playlistId: string, track: Track, at: number): Promise<Track> {
+    if (!isPlayableId(track.id)) return track;
     try {
-      r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
-        method: 'DELETE',
-        body: { tracks: [item], items: [item], snapshot_id: this.snapshots.get(playlistId) },
-      });
+      const page = await this.get<Page<ApiPlaylistItem>>(heldItemUrl(playlistId, at));
+      const id = originalId(track, page.items[0]);
+      if (id === track.id) return track;
+      this.originals.set(track.id, id);
+      return { ...track, id };
     } catch (err) {
-      // Forbidden: not ours, and we aren't a collaborator (Spotify doesn't say which playlists we
-      // can edit, so trying is the only way to find out). Hide it on our side instead.
-      if (!(err instanceof SpotifyApiError) || err.status !== 403) throw err;
-      this.hidden.hide(playlistId, track.id);
-      return 'hidden';
+      console.warn('Could not check which release the playlist holds', err);
+      return track;
     }
-    await this.applyChange(playlistId, r.snapshot_id, ts => ts.filter((_, i) => i !== at));
-    return 'removed';
   }
 
   override unhideTrack(playlistId: string, trackId: string): boolean {
@@ -916,9 +1032,10 @@ export class SpotifyLibrary extends MusicLibrary {
     const before = new Map(this.snapshots);
     this.snapshots.clear();
     for (const r of records) {
-      // A list fetched just after our own edit may still name the snapshot from before it.
+      // A list fetched just after our own edit may still name the snapshot from before it (and one
+      // fetched during it, the one after: see `editing`).
       const mine = before.get(r.id);
-      this.snapshots.set(r.id, mine && this.isSuperseded(r.id, r.snapshotId) ? mine : r.snapshotId);
+      this.snapshots.set(r.id, mine && (this.isSuperseded(r.id, r.snapshotId) || this.editing.has(r.id)) ? mine : r.snapshotId);
     }
     this.all.set(records.map(r => r.playlist));
     // Runtimes for a changed snapshot are stale.
@@ -936,9 +1053,10 @@ export class SpotifyLibrary extends MusicLibrary {
 
   /**
    * Once the full list is known, fetch every playlist's tracks in a worker (favourites first,
-   * then in list order), filling the session cache and the runtimes shown in the sidebar.
+   * then in list order), filling the session cache and the runtimes shown in the sidebar. If the
+   * sign-in runs out on the way it is renewed, once, and the rest follows (`renewed`: it was).
    */
-  private async loadAllTracks(): Promise<void> {
+  private async loadAllTracks(renewed = false): Promise<void> {
     const store = await this.store;
     // List is final: drop persisted playlists that are gone or changed, then pick up the rest.
     await store?.prune(this.snapshots).catch(() => {});
@@ -961,17 +1079,17 @@ export class SpotifyLibrary extends MusicLibrary {
     this.trackJobsDone.clear();
     this.progress.set(LIST_SHARE);
 
-    await new Promise<void>(resolve => {
+    const refused = await new Promise<boolean>(resolve => {
       const worker = new Worker(new URL('../workers/tracks.worker', import.meta.url), { type: 'module' });
       this.trackWorker = worker;
       this.inFlight.update(n => n + 1);
-      const finish = () => {
+      const finish = (unauthorized = false) => {
         worker.terminate();
         if (this.trackWorker === worker) this.trackWorker = null;
         this.inFlight.update(n => n - 1);
         this.trackJobs = new Set();
         this.progress.set(null);
-        resolve();
+        resolve(unauthorized);
       };
       worker.onmessage = ({ data }: MessageEvent<TracksReply>) => {
         switch (data.type) {
@@ -990,8 +1108,8 @@ export class SpotifyLibrary extends MusicLibrary {
           case 'done':
             finish();
             break;
-          case 'unauthorized': // token expired mid-run; the next foreground call will refresh it
-            finish();
+          case 'unauthorized':
+            finish(true);
             break;
           case 'error':
             console.warn('Background track load failed', data.message);
@@ -1005,6 +1123,7 @@ export class SpotifyLibrary extends MusicLibrary {
       };
       worker.postMessage({ type: 'start', token, jobs, visible: this.visible } satisfies TracksWorkerMessage);
     });
+    if (refused && !renewed && await SpotifyAuth.refresh(token) === 'ok') await this.loadAllTracks(true);
   }
 
   /**
@@ -1163,6 +1282,7 @@ export class SpotifyLibrary extends MusicLibrary {
             ...(init.body !== undefined && { 'Content-Type': 'application/json' }),
           },
           body: init.body === undefined ? undefined : JSON.stringify(init.body),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
           // Playlists change under us (other apps, other devices): never answer from the browser's
           // HTTP cache, which would keep showing the old snapshot until its copy expired. Audio
           // features never change, so those may come from it.
