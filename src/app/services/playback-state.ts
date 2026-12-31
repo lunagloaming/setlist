@@ -11,6 +11,7 @@ import { OptionalColumn, TableColumns } from './table-columns';
 import { SORT_KEYS, SortKey, SortState, sortTracks, SortValues } from '../util/sort';
 import { formatTotal, plural } from '../util/format';
 import { Toasts } from './toasts';
+import { logEvent } from '../util/remote-log';
 /** A playlist this long (see large-playlists) gets a warning before a sort loads all of it. */
 import { LARGE_PLAYLIST } from './large-playlists';
 
@@ -53,6 +54,8 @@ const SESSION_MAX_AGE = 30 * 60_000;
  * meanwhile (a refresh); after a longer gap it picks up where it was left.
  */
 const CATCH_UP_WINDOW = 30_000;
+/** The time shown and the player's further apart than this (s) goes into the diagnostic log. */
+const CLOCK_OFF_SEC = 2;
 /** While playing, save the position this often (in ticks of one second). */
 const SAVE_EVERY = 5;
 
@@ -219,7 +222,9 @@ export class PlaybackState {
           if (s.waiting) return;
           this.followSpotify(s.track);
         }
-        this.position.set(Math.floor(s.positionMs / 1000));
+        const shown = this.position(), reported = Math.floor(s.positionMs / 1000);
+        if (!followed && Math.abs(shown - reported) > CLOCK_OFF_SEC) logEvent('clock', { shown, reported, paused: s.paused, playing: this.isPlaying() });
+        this.position.set(reported);
         if (this.isPlaying() === s.paused) this.setPlaying(!s.paused);
         else if (followed) this.savePlayback(); // so a reload comes back to it
       },

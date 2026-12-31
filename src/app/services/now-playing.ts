@@ -6,6 +6,7 @@ import { effect, inject, Injectable, untracked } from '@angular/core';
 import { MobilePrefs } from './mobile-prefs';
 import { PlaybackState } from './playback-state';
 import { SpotifyPlayer } from './spotify-player';
+import { logEvent } from '../util/remote-log';
 
 /** iPhones and iPads (which claim to be Macs, but have a touch screen). */
 export const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent)
@@ -40,6 +41,7 @@ export class NowPlaying {
       this.quiet.loop = true;
       // Once it plays, say again what's playing: this page is now the one iOS asks.
       this.quiet.addEventListener('playing', () => this.report());
+      for (const event of ['playing', 'pause']) this.quiet.addEventListener(event, () => logEvent('quiet sound', { event }));
     }
     effect(() => {
       this.state.current();
@@ -90,7 +92,10 @@ export class NowPlaying {
     ];
     for (const [action, handler] of handlers) {
       try {
-        this.session.setActionHandler(action, handler);
+        this.session.setActionHandler(action, handler && (() => {
+          logEvent('press', { what: 'lock screen', control: action, playing: this.state.isPlaying() });
+          handler();
+        }));
       } catch { /* not supported here */ }
     }
   }

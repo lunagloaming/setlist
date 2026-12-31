@@ -5,10 +5,12 @@
 
 /**
  * Diagnostic log: what goes wrong in this browser (failed Spotify requests, sign-in trouble, player
- * events, warnings and errors), sent in small batches to `api/log` on the site's own address (see
+ * events, presses of buttons, warnings and errors), sent in small batches to `api/log` on the site's own address (see
  * log-server/). It stops by itself where there is no such service. Never logged: tokens, request
- * headers and bodies, answers to requests that worked.
+ * headers and bodies, answers to requests that worked, names of playlists and songs on buttons.
  */
+
+import { watchPresses } from './press-log';
 
 /** One logged event. `t` is when (epoch ms), `kind` what sort; the rest depends on the kind. */
 export type LogEntry = { t: number; kind: string } & Record<string, unknown>;
@@ -204,5 +206,6 @@ export function installLog(): void {
   };
 
   watch('page');
+  watchPresses(document, e => logEvent('press', e));
   logEvent('start', { agent: navigator.userAgent, width: innerWidth, height: innerHeight, online: navigator.onLine });
 }

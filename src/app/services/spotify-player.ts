@@ -227,6 +227,7 @@ export class SpotifyPlayer {
    * let a page make sound from a tap, and may only connect the player from one.
    */
   activate(): void {
+    logEvent('command', { what: 'activate', connect: !this.deviceId && !this.reconnecting });
     void this.player?.activateElement().catch(() => {});
     if (!this.deviceId && !this.reconnecting) void this.player?.connect();
   }
@@ -345,6 +346,7 @@ export class SpotifyPlayer {
   }
 
   async pause(): Promise<void> {
+    this.logCommand('pause');
     this.cancelStartWatch();
     if (this.expecting !== null) { // still starting: call that off
       this.playSeq++;
@@ -356,6 +358,7 @@ export class SpotifyPlayer {
   }
 
   async resume(): Promise<void> {
+    this.logCommand('resume');
     this.calledOff = null;
     void this.player?.activateElement().catch(() => {});
     if (this.loadedId) this.watchStart(this.loadedId);
@@ -363,7 +366,14 @@ export class SpotifyPlayer {
   }
 
   async seek(ms: number): Promise<void> {
+    this.logCommand('seek', { to: Math.round(ms) });
     await this.player?.seek(Math.max(0, Math.round(ms))).catch(err => this.fail(err));
+  }
+
+  /** For the diagnostic log: a command to the player, and what it had last reported then. */
+  private logCommand(what: string, more: Record<string, unknown> = {}): void {
+    logEvent('command', { what, ...more, loaded: this.loadedId, expecting: this.expecting,
+      last: this.last && { paused: this.last.paused, positionMs: Math.round(this.last.positionMs) } });
   }
 
   private fail(err: unknown): Error {
@@ -437,9 +447,11 @@ export class SpotifyPlayer {
     const cur = s.track_window.current_track;
     const trackId = cur.linked_from?.id ?? cur.id;
     if (!trackId || (cur.type && cur.type !== 'track')) return; // an episode or an ad
-    if (this.loadedId !== trackId) logEvent('player', { event: 'track', trackId, from: this.loadedId, expecting: this.expecting, paused: s.paused });
-    else if (this.last && this.last.paused !== s.paused) {
-      logEvent('player', { event: s.paused ? 'paused' : 'playing', trackId, positionMs: Math.round(s.position), hidden: document.visibilityState !== 'visible' });
+    if (this.loadedId !== trackId) logEvent('player', { event: 'track', trackId, from: this.loadedId, expecting: this.expecting, paused: s.paused,
+      positionMs: Math.round(s.position), durationMs: cur.duration_ms });
+    else {
+      // Every report, changed or not: a position that jumps shows only so.
+      logEvent('player', { event: s.paused ? 'paused' : 'playing', changed: this.last?.paused !== s.paused, trackId, positionMs: Math.round(s.position), hidden: document.visibilityState !== 'visible' });
     }
     const before = this.loadedId;
     this.loadedId = trackId;
