@@ -557,6 +557,7 @@ export class PlaybackState {
    * playing track. Its queue entry if it is in the queue; otherwise the track itself, outside it.
    */
   private followSpotify(track: Track): void {
+    this.turnSeq++;
     const queue = this.queue();
     const k = indexOfEntry(queue, track, this.queuePos());
     if (k >= 0) {
@@ -579,6 +580,7 @@ export class PlaybackState {
 
   /** Start a queue entry (the queue itself unchanged). */
   private playEntry(track: Track, position: number): void {
+    this.turnSeq++;
     this.outside.set(false);
     this.leftAt = null;
     this.current.set(track);
@@ -616,8 +618,11 @@ export class PlaybackState {
     await this.reload(id);
   }
 
-  /** Bumped by every startPlaylist(): only the latest one asked for starts. */
-  private startSeq = 0;
+  /**
+   * Bumped whenever the user (or the queue) turns to something else: a track, a playlist, pause. What
+   * was still loading in order to be played then is dropped when it arrives.
+   */
+  private turnSeq = 0;
 
   /**
    * Open a playlist and play it from its first track, or, if it is the one playing already, carry on
@@ -626,7 +631,7 @@ export class PlaybackState {
    * (chosen on the desktop, or restored from a backup) is turned off: playlists play in their own order.
    */
   async startPlaylist(id: string, restart = false): Promise<void> {
-    const seq = ++this.startSeq;
+    const seq = ++this.turnSeq;
     if (this.sort()) this.setSort(null);
     if (!restart && this.current() && this.playingFrom === id) {
       if (!this.isPlaying()) this.resumePlayback();
@@ -645,14 +650,14 @@ export class PlaybackState {
         await this.library.want(id, [top.track]);
         top = await first();
       }
-      if (seq !== this.startSeq) return;
+      if (seq !== this.turnSeq) return;
       if (!top.track || isPending(top.track)) return void this.toasts.show('There is nothing to play in this playlist', 'edit');
       this.queueSource.set(id);
       this.queueBase.set(top.tracks);
       this.playEntry(top.track, 0);
     } catch (err) {
       console.warn('Could not start the playlist', err);
-      if (seq === this.startSeq) this.toasts.show(`Couldn't load this playlist: ${err instanceof Error ? err.message : String(err)}`, 'edit', 8000);
+      if (seq === this.turnSeq) this.toasts.show(`Couldn't load this playlist: ${err instanceof Error ? err.message : String(err)}`, 'edit', 8000);
     }
   }
 
@@ -668,6 +673,7 @@ export class PlaybackState {
       return;
     }
     if (this.isPlaying()) {
+      this.turnSeq++;
       this.setPlaying(false);
       void this.engine.pause();
     } else {
@@ -790,23 +796,29 @@ export class PlaybackState {
     return !!n;
   }
 
-  /** The next track hasn't loaded yet (a long playlist): fetch it, then play what is in its place. */
+  /**
+   * The next track hasn't loaded yet (a long playlist): fetch it, then play what is in its place, unless
+   * the user has turned to something else meanwhile. If nothing can be played after a track that
+   * `ended`, playback has stopped.
+   */
   private async stepToPending(n: Track, delta: number, ended: boolean): Promise<void> {
+    const seq = ++this.turnSeq;
     const source = this.queueSource();
     const k = this.queue().indexOf(n);
-    if (!source || k < 0) return;
     try {
+      if (!source || k < 0) return;
       await this.library.want(source, [n]);
       const d = await this.library.getPlaylist(source);
-      if (this.queueSource() !== source) return; // something else started meanwhile
+      if (seq !== this.turnSeq) return;
       this.queueBase.set(source === this.selectedId() ? this.shownTracks() : d.tracks);
       const loaded = nextPlayable(this.queue(), k, delta);
       if (loaded && loaded !== n && isPending(loaded)) return await this.stepToPending(loaded, delta, ended);
       if (loaded && !isPending(loaded)) return this.playEntry(loaded, introSkip(loaded));
-      if (!loaded && ended) this.setPlaying(false); // nothing more that can be played
     } catch (err) {
       console.warn('Could not load the next track', err);
-      this.toasts.show("Couldn't load the next track", 'edit');
+      if (seq === this.turnSeq) this.toasts.show("Couldn't load the next track", 'edit');
+    } finally {
+      if (ended && seq === this.turnSeq) this.setPlaying(false); // still here: nothing was played
     }
   }
 

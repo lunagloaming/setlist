@@ -364,3 +364,53 @@ describe('PlaybackState startPlaylist', () => {
     expect(plays.map(p => p.id)).toEqual(['fast1']);
   });
 });
+
+describe('PlaybackState, next track still loading', () => {
+  /** Playing `a`; the track after it isn't loaded, and `arrive` or `fail` ends its loading. */
+  function loading() {
+    const t = setup();
+    const a = track('a'), b = track('b'), c = track('c');
+    t.open('p', [a, pendingTrack(), c]);
+    t.state.play(a, t.state.shownTracks());
+    let arrive!: () => void, fail!: (e: Error) => void;
+    t.library.want = () => new Promise<void>((res, rej) => { arrive = res; fail = rej; });
+    t.library.getPlaylist = (async () => ({ ...t.state.selected()!, tracks: [a, b, c] })) as never;
+    const settle = () => new Promise(r => setTimeout(r, 5));
+    return { ...t, a, b, c, settle, arrive: async () => { t.open('p', [a, b, c]); arrive(); await settle(); },
+      fail: async () => { fail(new Error('offline')); await settle(); } };
+  }
+
+  it('plays it once it has loaded', async () => {
+    const t = loading();
+    t.state.next();
+    await t.arrive();
+    expect(t.plays.at(-1)!.id).toBe('b');
+  });
+
+  it('leaves alone a track the user picked meanwhile', async () => {
+    const t = loading();
+    t.state.next();
+    t.state.play(t.c, t.state.shownTracks());
+    await t.arrive();
+    expect(t.plays.at(-1)!.id).toBe('c');
+  });
+
+  it('does not start it after a pause', async () => {
+    const t = loading();
+    t.state.next();
+    t.state.toggle();
+    await t.arrive();
+    expect(t.plays.map(p => p.id)).toEqual(['a']);
+    expect(t.state.isPlaying()).toBe(false);
+  });
+
+  it('shows playback as stopped if it cannot be loaded after a track ended, but not after a skip', async () => {
+    const t = loading();
+    t.state.next();
+    await t.fail();
+    expect(t.state.isPlaying()).toBe(true); // the track before plays on
+    t.ended();
+    await t.fail();
+    expect(t.state.isPlaying()).toBe(false);
+  });
+});
