@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { forcedLayout } from '../util/layout';
+import { logEvent } from '../util/remote-log';
 import { SPOTIFY_CLIENT_ID, SPOTIFY_REDIRECT_URI, SPOTIFY_SCOPES } from './spotify-config';
 
 const AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
@@ -11,6 +12,11 @@ const TOKEN_KEY = 'setlist.spotify.token';
 const VERIFIER_KEY = 'setlist.spotify.pkce';
 /** Treat tokens this close to expiry as already expired. */
 const SKEW_MS = 60_000;
+/** Only one tab renews the sign-in at a time; wait this long for another one before going ahead anyway. */
+const LOCK_NAME = 'setlist.spotify.refresh';
+const LOCK_WAIT_MS = 8_000;
+/** Spotify not answering a renewal: give up (iOS can leave a request hanging after a suspension). */
+const REFRESH_TIMEOUT_MS = 12_000;
 
 interface StoredToken {
   accessToken: string;
@@ -54,12 +60,74 @@ function save(r: { access_token: string; refresh_token?: string; expires_in: num
   localStorage.setItem(TOKEN_KEY, JSON.stringify(token));
 }
 
-async function tokenRequest(params: Record<string, string>): Promise<Response> {
+async function tokenRequest(params: Record<string, string>, signal?: AbortSignal): Promise<Response> {
   return fetch(TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: SPOTIFY_CLIENT_ID, ...params }),
+    signal,
   });
+}
+
+function stillValid(t: StoredToken | null): t is StoredToken {
+  return !!t && t.expiresAt - SKEW_MS > Date.now();
+}
+
+export type RefreshResult = 'ok' | 'rejected' | 'network';
+
+/** The renewal under way in this tab, shared by everyone who asks meanwhile. */
+let refreshing: Promise<RefreshResult> | null = null;
+
+/** Run `task` while no other tab runs its own (or after LOCK_WAIT_MS: a suspended tab may hold the lock). */
+async function alone<T>(task: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) return task();
+  const waiting = new AbortController();
+  const timer = setTimeout(() => waiting.abort(), LOCK_WAIT_MS);
+  let started = false;
+  try {
+    return await navigator.locks.request(LOCK_NAME, { signal: waiting.signal }, () => {
+      clearTimeout(timer);
+      started = true;
+      return task();
+    }) as T;
+  } catch (err) {
+    if (started) throw err;
+    return task();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** One renewal. `refused`: the access token Spotify just turned down, if that is why. */
+async function renew(refused?: string): Promise<RefreshResult> {
+  const t = load();
+  // Renewed meanwhile, here or in another tab: use that one.
+  if (stillValid(t) && t.accessToken !== refused) return 'ok';
+  if (!t?.refreshToken) {
+    logEvent('auth', { what: 'refresh', result: 'no refresh token' });
+    return 'rejected';
+  }
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), REFRESH_TIMEOUT_MS);
+  try {
+    const res = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken }, timeout.signal);
+    // Spotify replaces the refresh token on use, so one that is refused may only have been used already.
+    const now = load();
+    const replaced = now?.refreshToken !== t.refreshToken;
+    logEvent('auth', { what: 'refresh', status: res.status, replaced });
+    if (res.ok) {
+      save(await res.json(), t);
+      return 'ok';
+    }
+    if (replaced && stillValid(now)) return 'ok';
+    // Only these mean the sign-in is over. A rate limit or a server error passes: keep the sign-in.
+    return res.status === 400 || res.status === 401 ? 'rejected' : 'network';
+  } catch (err) {
+    logEvent('auth', { what: 'refresh', error: String(err) });
+    return 'network';
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class OfflineError extends Error {
@@ -73,7 +141,7 @@ export const SpotifyAuth = {
   /** The current access token if it is still valid, else null. */
   accessToken(): string | null {
     const t = load();
-    return t && t.expiresAt - SKEW_MS > Date.now() ? t.accessToken : null;
+    return stillValid(t) ? t.accessToken : null;
   },
 
   clear(): void {
@@ -82,6 +150,7 @@ export const SpotifyAuth = {
 
   /** Send the browser to Spotify's consent page. Never resolves usefully: the page navigates away. */
   async login(): Promise<void> {
+    logEvent('auth', { what: 'sent to the sign-in page' });
     const verifier = randomString(64);
     const state = randomString(16);
     // The redirect URI must match exactly, so a forced layout (?mobile, ?desktop) waits here for the return.
@@ -110,7 +179,10 @@ export const SpotifyAuth = {
     sessionStorage.removeItem(VERIFIER_KEY);
     history.replaceState(null, '', location.pathname + (pending?.layout ? `?${pending.layout}` : ''));
     const code = q.get('code');
-    if (!code || !pending || q.get('state') !== pending.state) return false;
+    if (!code || !pending || q.get('state') !== pending.state) {
+      logEvent('auth', { what: 'sign-in not completed', error: q.get('error'), pending: !!pending, stateMatches: q.get('state') === pending?.state });
+      return false;
+    }
     const res = await tokenRequest({
       grant_type: 'authorization_code',
       code,
@@ -123,20 +195,14 @@ export const SpotifyAuth = {
   },
 
   /**
-   * Use the refresh token to get a new access token. 'rejected' means there is no usable
-   * refresh token; 'network' means we couldn't reach Spotify (the refresh token may still be fine).
+   * Use the refresh token to get a new access token. 'rejected' means the sign-in is over (no usable
+   * refresh token); 'network' that Spotify couldn't be reached or had trouble (the sign-in may still
+   * be fine). Pass the access token Spotify `refused`, if any: otherwise one that hasn't expired is
+   * taken as good. Asked several times at once, it renews once: the refresh token works only once.
    */
-  async refresh(): Promise<'ok' | 'rejected' | 'network'> {
-    const t = load();
-    if (!t?.refreshToken) return 'rejected';
-    try {
-      const res = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refreshToken });
-      if (!res.ok) return 'rejected';
-      save(await res.json(), t);
-      return 'ok';
-    } catch {
-      return 'network';
-    }
+  refresh(refused?: string): Promise<RefreshResult> {
+    refreshing ??= alone(() => renew(refused)).finally(() => (refreshing = null));
+    return refreshing;
   },
 
   /**
@@ -149,6 +215,7 @@ export const SpotifyAuth = {
     // Signed in before we asked for playback permission: ask again.
     const stored = load();
     if (stored && !hasAllScopes(stored)) {
+      logEvent('auth', { what: 'more permissions needed', granted: stored.scope });
       if (!navigator.onLine) throw new OfflineError();
       this.clear();
       await this.login();

@@ -19,14 +19,15 @@ const IMAGE_PREFIX = 'https://i.scdn.co/image/';
 const MAX_BUDGET = 64 * 1024 * 1024;
 const FALLBACK_BUDGET = 32 * 1024 * 1024;
 /** Bump when stored rows gain fields; older entries are then treated as missing and refetched. */
-const FORMAT = 3; // 3: placeholders for unplayable entries, so positions match Spotify's
+const FORMAT = 4; // 3: placeholders for unplayable entries, so positions match Spotify's; 4: unavailable
 /** Features are tiny (~60 bytes each); stop adding past this many tracks. */
 const MAX_FEATURES = 150_000;
 const QUOTA_FRACTION = 0.1;
 /** Don't add to a nearly full origin, whatever our own share is. */
 const FULL_ORIGIN = 0.8;
 
-type Row = [id: string, title: string, artists: string, album: string, sec: number, img: string, addedAt: string, largeImg: string];
+type Row = [id: string, title: string, artists: string, album: string, sec: number, img: string, addedAt: string, largeImg: string,
+  unavailable?: 1];
 
 export interface TrackMeta {
   id: string;
@@ -58,6 +59,7 @@ function encode(tracks: Track[]): { rows: Row[]; bytes: number } {
     const img = shorten(t.imageUrl);
     const large = shorten(t.largeImageUrl);
     const row: Row = [t.id, t.title, t.artists, t.album, t.durationSec, img, t.addedAt ?? '', large];
+    if (t.unavailable) row.push(1);
     bytes += 40 + t.id.length + t.title.length + t.artists.length + t.album.length + img.length + large.length + (t.addedAt?.length ?? 0);
     return row;
   });
@@ -65,11 +67,12 @@ function encode(tracks: Track[]): { rows: Row[]; bytes: number } {
 }
 
 function decode(rows: Row[]): Track[] {
-  return rows.map(([id, title, artists, album, durationSec, img, addedAt, large]) => ({
+  return rows.map(([id, title, artists, album, durationSec, img, addedAt, large, unavailable]) => ({
     id, title, artists, album, durationSec, color: colorFor(id),
     imageUrl: expand(img),
     largeImageUrl: expand(large),
     addedAt: addedAt || undefined,
+    ...(unavailable && { unavailable: true as const }),
   }));
 }
 

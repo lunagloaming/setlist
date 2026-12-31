@@ -6,7 +6,10 @@
 import { ApiPlaylistItem, latestAdded, Page, playlistItemsUrl, toTracks, TracksReply, TracksWorkerMessage } from '../services/spotify-playlists';
 import { TrackStore } from '../services/track-store';
 import { Track } from '../models/track';
-import { retryDelaySec } from '../util/retry';
+import { fetchPage, Unauthorized } from '../util/patient-fetch';
+import { installWorkerLog } from '../util/remote-log';
+
+installWorkerLog('tracks worker');
 
 /**
  * Background loading of every playlist's tracks (and so its runtime).
@@ -29,28 +32,8 @@ interface Job {
 }
 
 const reply = (m: TracksReply) => postMessage(m);
-const sleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>(resolve => {
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
-  });
-
-class Unauthorized extends Error {}
-
-async function getPage(url: string, token: string, signal: AbortSignal): Promise<Page<ApiPlaylistItem> | null> {
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal, cache: 'no-store' });
-    if (res.status === 401) throw new Unauthorized();
-    if (res.status === 429 && attempt < 5) {
-      // Retry-After if readable, else 2, 4, 8, 16, 32 seconds.
-      await sleep(retryDelaySec(res, attempt) * 1000, signal);
-      if (signal.aborted) return null;
-      continue;
-    }
-    if (!res.ok) throw new Error(`Spotify API ${res.status} for ${url}`);
-    return res.json();
-  }
-}
+/** Rate limits are waited out for 2, 4, 8, 16, 32 seconds, unless Spotify says how long. */
+const PATIENCE = { limits: 5, baseSec: 2 };
 
 let token = '';
 let store: TrackStore | null = null;
@@ -102,8 +85,8 @@ async function run(job: Job): Promise<void> {
   job.ctrl = ctrl;
   try {
     while (job.url) {
-      const page = await getPage(job.url, token, ctrl.signal);
-      if (ctrl.signal.aborted || !page) return; // paused or skipped; progress stays on the job
+      const page: Page<ApiPlaylistItem> = await fetchPage(job.url, token, PATIENCE, ctrl.signal);
+      if (ctrl.signal.aborted) return; // paused or skipped; progress stays on the job
       job.tracks.push(...toTracks(page));
       job.url = page.next;
     }

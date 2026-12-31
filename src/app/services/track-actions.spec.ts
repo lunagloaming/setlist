@@ -36,7 +36,7 @@ function setup(stored?: unknown, readOnly: string[] = [], insertAt?: (playlistId
     unhideTrack: (p: string, id: string) => hidden.delete(`${p}/${id}`),
   };
   const hidden = new Set<string>();
-  const state = { current: () => playing, playingFrom: 'src' as string | undefined, reload: async () => {}, movedAway: () => {} };
+  const state = { current: () => playing, playingFrom: 'src' as string | undefined, reload: async () => {}, movedAway: () => {}, whereabouts: () => ({}) };
   TestBed.configureTestingModule({
     providers: [
       { provide: MusicLibrary, useValue: library },

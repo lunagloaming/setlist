@@ -92,6 +92,9 @@ function loadSession(): Session {
   }
 }
 
+/** Shown for a track Spotify doesn't offer here. */
+export const UNAVAILABLE_TEXT = "Spotify doesn't offer this song in your country";
+
 /**
  * Which playlist is shown, the column sort, and playback: the playing track, its position, and the
  * play queue (the playlist it was started from, in the sorted order the table shows).
@@ -221,6 +224,8 @@ export class PlaybackState {
         else if (followed) this.savePlayback(); // so a reload comes back to it
       },
       () => this.finished(),
+      // The player is gone or never started: show it as paused, so the next press plays again.
+      () => { if (!this.unloading && this.isPlaying()) this.setPlaying(false); },
     );
     this.restorePlayback();
     // Capture the exact position when the page goes away (refresh, close, tab switch).
@@ -314,7 +319,7 @@ export class PlaybackState {
     this.current.set(track);
     this.position.set(Math.max(0, Math.min(position, track.durationSec - (resume ? 1 : 0))));
     // Playing resumes only once the player confirms it; if the browser blocks autoplay we stay paused.
-    if (resume) void this.engine.play(track.id, this.position() * 1000).catch(() => {});
+    if (resume && !track.unavailable) void this.engine.play(track.id, this.position() * 1000).catch(() => {});
   }
 
   /**
@@ -539,6 +544,7 @@ export class PlaybackState {
    */
   play(track: Track, from: Track[] = this.displayed ?? this.shownTracks(), position = 0): void {
     if (isPending(track)) return; // a grey row: not loaded yet
+    if (this.refuse(track)) return;
     const fromOpenPlaylist = from === this.displayed || from === this.shownTracks();
     const source = fromOpenPlaylist ? (this.selected()?.id ?? undefined) : undefined;
     this.queueSource.set(source);
@@ -563,6 +569,12 @@ export class PlaybackState {
     if (!this.outside()) this.leftAt = this.playingEntry(); // where to come back to
     this.outside.set(true);
     this.current.set(track);
+  }
+
+  /** Say so if Spotify doesn't offer the track here. */
+  private refuse(track: Track): boolean {
+    if (track.unavailable) this.toasts.show(UNAVAILABLE_TEXT, 'edit');
+    return !!track.unavailable;
   }
 
   /** Start a queue entry (the queue itself unchanged). */
@@ -623,11 +635,13 @@ export class PlaybackState {
       const tracks = (await this.library.getPlaylist(id)).tracks;
       const sort = this.sortFor(id);
       if (sort) await this.library.loadCachedFeatures(tracks.map(t => t.id));
-      return { tracks, track: sortTracks(tracks, sort, this.sortValues())[0] as Track | undefined };
+      return { tracks, track: sortTracks(tracks, sort, this.sortValues()).find(t => !t.unavailable) };
     };
     try {
       let top = await first();
-      if (top.track && isPending(top.track)) { // a long playlist: its first page hasn't loaded yet
+      // A long playlist: its first page hasn't loaded yet (or holds nothing that can be played here).
+      for (let asked: Track | undefined; top.track && isPending(top.track) && top.track !== asked;) {
+        asked = top.track;
         await this.library.want(id, [top.track]);
         top = await first();
       }
@@ -644,7 +658,7 @@ export class PlaybackState {
 
   /** Start the open playlist from the top of what is displayed. */
   playFirst(): void {
-    const first = (this.displayed ?? this.shownTracks())[0];
+    const first = (this.displayed ?? this.shownTracks()).find(t => !t.unavailable);
     if (first) this.play(first);
   }
 
@@ -664,7 +678,7 @@ export class PlaybackState {
   /** Resume the current track, starting it on the player first if the player has not loaded it. */
   private resumePlayback(): void {
     const cur = this.current();
-    if (!cur) return;
+    if (!cur || this.refuse(cur)) return;
     this.setPlaying(true);
     if (this.engine.isLoaded(cur.id)) void this.engine.resume();
     else this.engine.play(cur.id, this.position() * 1000).catch(() => this.setPlaying(false));
@@ -673,7 +687,7 @@ export class PlaybackState {
   /** A track finished on its own: on to the next, or stop at the end of the queue. */
   private finished(): void {
     const cur = this.current();
-    if (this.step(1) || !cur) return; // the next track starts past its intro too
+    if (this.step(1, true) || !cur) return; // the next track starts past its intro too
     this.position.set(cur.durationSec);
     this.setPlaying(false);
   }
@@ -717,6 +731,15 @@ export class PlaybackState {
     return true;
   }
 
+  /** For the diagnostic log: the order in effect, and where a track is in the queue (-1: not in it). */
+  whereabouts(trackId: string, playlistId: string | undefined): Record<string, unknown> {
+    const queue = this.queue();
+    return {
+      sort: this.sortFor(this.queueSource()), fromHere: this.queueSource() === playlistId, open: this.selectedId() === playlistId,
+      at: queue.findIndex(t => t.id === trackId), playingAt: this.queueIndex(), of: queue.length, pending: queue.filter(isPending).length,
+    };
+  }
+
   /**
    * The playing track was just moved out of the playlist it is playing from: go on to the track
    * that followed it, or stop if it was the last one. Does nothing if something else is playing.
@@ -725,10 +748,12 @@ export class PlaybackState {
     if (this.current()?.id !== track.id || this.queueSource() !== sourceId) return;
     const queue = this.queue();
     const i = this.queueIndex();
-    const n = i >= 0 ? queue[i + 1] : undefined;
+    const n = i >= 0 ? nextPlayable(queue, i + 1, 1) : undefined;
     // Take it out of the queue now; the reloaded playlist will agree.
     if (i >= 0) this.queueBase.update(b => b.filter(t => t !== queue[i]));
-    if (n) {
+    if (n && isPending(n)) {
+      void this.stepToPending(n, 1, false);
+    } else if (n) {
       this.playEntry(n, introSkip(n)); // straight after a move or delete: the user is skipping through
     } else {
       this.setPlaying(false);
@@ -738,26 +763,27 @@ export class PlaybackState {
 
   /**
    * Move to the previous/next track in the queue, starting it a fifth of the way in; false if there
-   * isn't one.
+   * isn't one. Tracks Spotify doesn't offer here are passed over. `ended`: because one finished.
    */
-  private step(delta: number): boolean {
+  private step(delta: number, ended = false): boolean {
     const queue = this.queue();
     const i = this.queueIndex();
     const pos = this.queuePos();
-    let n: Track | undefined;
+    let at = -1;
     const left = this.outside() && this.leftAt ? indexOfEntry(queue, this.leftAt, pos) : -1;
     if (left >= 0) {
       // Back from a track picked in Spotify: previous is the one left, next the one after it.
-      n = queue[delta > 0 ? left + 1 : left];
+      at = delta > 0 ? left + 1 : left;
     } else if (i < 0 && this.current() && pos >= 0) {
       // The playing track was taken out of the queue (e.g. hidden in its playlist): what followed
       // it now sits where it was, and what preceded it is just before.
-      n = queue[delta > 0 ? pos : pos - 1];
+      at = delta > 0 ? pos : pos - 1;
     } else if (i >= 0) {
-      n = queue[i + delta];
+      at = i + delta;
     }
+    const n = nextPlayable(queue, at, delta);
     if (n && isPending(n)) {
-      void this.stepToPending(n);
+      void this.stepToPending(n, delta, ended);
       return true;
     }
     if (n) this.playEntry(n, introSkip(n));
@@ -765,7 +791,7 @@ export class PlaybackState {
   }
 
   /** The next track hasn't loaded yet (a long playlist): fetch it, then play what is in its place. */
-  private async stepToPending(n: Track): Promise<void> {
+  private async stepToPending(n: Track, delta: number, ended: boolean): Promise<void> {
     const source = this.queueSource();
     const k = this.queue().indexOf(n);
     if (!source || k < 0) return;
@@ -774,8 +800,10 @@ export class PlaybackState {
       const d = await this.library.getPlaylist(source);
       if (this.queueSource() !== source) return; // something else started meanwhile
       this.queueBase.set(source === this.selectedId() ? this.shownTracks() : d.tracks);
-      const loaded = this.queue()[k];
-      if (loaded && !isPending(loaded)) this.playEntry(loaded, introSkip(loaded));
+      const loaded = nextPlayable(this.queue(), k, delta);
+      if (loaded && loaded !== n && isPending(loaded)) return await this.stepToPending(loaded, delta, ended);
+      if (loaded && !isPending(loaded)) return this.playEntry(loaded, introSkip(loaded));
+      if (!loaded && ended) this.setPlaying(false); // nothing more that can be played
     } catch (err) {
       console.warn('Could not load the next track', err);
       this.toasts.show("Couldn't load the next track", 'edit');
@@ -797,6 +825,13 @@ export class PlaybackState {
       }, 1000);
     }
   }
+}
+
+/** The first track from `at` on (backwards if `delta` is negative) that Spotify offers here, if any. */
+function nextPlayable(list: Track[], at: number, delta: number): Track | undefined {
+  if (at < 0) return undefined;
+  while (list[at]?.unavailable) at += delta < 0 ? -1 : 1;
+  return list[at];
 }
 
 /**

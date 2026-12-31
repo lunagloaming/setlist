@@ -7,8 +7,9 @@ import { TestBed } from '@angular/core/testing';
 import { PlaylistDetail } from '../models/playlist';
 import { isPending, pendingTrack, Track } from '../models/track';
 import { MusicLibrary } from './music-library';
-import { indexOfEntry, PlaybackState } from './playback-state';
+import { indexOfEntry, PlaybackState, UNAVAILABLE_TEXT } from './playback-state';
 import { EngineState, SpotifyPlayer } from './spotify-player';
+import { Toasts } from './toasts';
 
 const track = (id: string, title = id): Track => ({ id, title, artists: '', album: '', durationSec: 100, color: '#000' });
 
@@ -124,6 +125,67 @@ describe('PlaybackState queue', () => {
     expect(plays.at(-1)).toEqual({ id: 'c', posMs: 20_000 });
     expect(state.prev()).toBe(true);
     expect(state.current()).toBe(a); // b is no longer in the queue
+  });
+});
+
+describe('PlaybackState with songs Spotify does not offer here', () => {
+  const gone = (id: string): Track => ({ ...track(id), unavailable: true });
+
+  it('passes over them in both directions, and when a track ends', () => {
+    const { state, plays, ended } = setup();
+    const list = [gone('x'), track('a'), gone('y'), gone('z'), track('b'), gone('w')];
+    state.play(list[1], list);
+    ended();
+    expect(state.current()).toBe(list[4]);
+    expect(state.next()).toBe(false);
+    expect(state.prev()).toBe(true);
+    expect(state.current()).toBe(list[1]);
+    expect(state.prev()).toBe(false);
+    expect(plays.map(p => p.id)).toEqual(['a', 'b', 'a']);
+  });
+
+  it('stops when only those are left', () => {
+    const { state, ended } = setup();
+    const list = [track('a'), gone('y')];
+    state.play(list[0], list);
+    ended();
+    expect(state.isPlaying()).toBe(false);
+  });
+
+  it('says why when one is picked, and leaves what is playing alone', () => {
+    const { state, plays } = setup();
+    const list = [track('a'), gone('y')];
+    state.play(list[0], list);
+    state.play(list[1], list);
+    expect(state.current()).toBe(list[0]);
+    expect(state.isPlaying()).toBe(true);
+    expect(plays.length).toBe(1);
+    expect(TestBed.inject(Toasts).items().map(t => t.text)).toEqual([UNAVAILABLE_TEXT]);
+  });
+
+  it('skips them after a move, in the sort shown, and when starting a playlist', () => {
+    const { state, open, plays } = setup();
+    const a = track('a'), x = gone('x'), b = track('b');
+    open('p', [x, a, x, b]);
+    state.playFirst();
+    expect(state.current()).toBe(a);
+    state.movedAway(a, 'p');
+    expect(plays.at(-1)!.id).toBe('b');
+  });
+
+  it('looks on past a page that turns out to hold only those', async () => {
+    const { state, open, library } = setup();
+    const a = track('a'), p1 = pendingTrack(), p2 = pendingTrack(), b = track('b'), y = gone('y');
+    open('p', [a, p1, p2]);
+    state.play(a, state.shownTracks());
+    let list = [a, p1, p2];
+    library.want = async (_id: string, entries: Track[]) => {
+      list = list.map(t => (entries.includes(t) ? (t === p1 ? y : b) : t));
+      open('p', list);
+    };
+    library.getPlaylist = (async () => state.selected()!) as never;
+    expect(state.next()).toBe(true);
+    await vi.waitFor(() => expect(state.current()).toBe(b));
   });
 });
 

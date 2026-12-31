@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 import { Injectable, signal } from '@angular/core';
+import { logEvent } from '../util/remote-log';
 
 /** A button on a toast: pressing it runs `run` and dismisses the toast. */
 export interface ToastAction {
@@ -28,6 +29,7 @@ export class Toasts {
 
   /** Show a message. A message with the same `key` replaces the earlier one instead of stacking. */
   show(text: string, key = text, ms = 5000, action?: ToastAction, tone?: 'info'): void {
+    if (tone !== 'info') logEvent('message', { key: key === text ? undefined : key, text: text.replace(/“[^”]*”/g, '“…”') });
     this.dismiss(key);
     this.items.update(l => [...l, { id: this.nextId++, key, text, ...(action && { action }), ...(tone && { tone }) }]);
     this.timers.set(key, setTimeout(() => this.dismiss(key), ms));

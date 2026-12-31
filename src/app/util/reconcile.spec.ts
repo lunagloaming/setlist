@@ -27,6 +27,12 @@ describe('reconcile', () => {
     expect(r[2]).toBe(a2);
   });
 
+  it('notices a track that has become available or unavailable', () => {
+    const a = track('a'), b: Track = { ...track('b'), unavailable: true };
+    const r = reconcile([a, b], [{ ...track('a'), unavailable: true }, track('b')]);
+    expect(r.map(t => t.unavailable)).toEqual([true, undefined]);
+  });
+
   it('dates a re-added track anew', () => {
     const b = track('b');
     const r = reconcile([track('a'), b], [track('b', '2026-12-15')]);

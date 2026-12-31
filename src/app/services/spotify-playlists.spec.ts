@@ -27,3 +27,11 @@ describe('isPlayableId', () => {
     expect(isPlayableId('unavailable:3')).toBe(false);
   });
 });
+
+describe('toTracks availability', () => {
+  it('marks what Spotify does not offer here, and nothing else', () => {
+    const t = (id: string | null, is_playable?: boolean) => ({ item: { id, name: 'n', duration_ms: 1000, is_playable } });
+    const r = toTracks({ items: [t('a', true), t('b', false), t('c'), t(null, false)], next: null, total: 4 } as never);
+    expect(r.map(x => x.unavailable)).toEqual([undefined, true, undefined, undefined]);
+  });
+});

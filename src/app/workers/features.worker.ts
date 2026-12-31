@@ -7,7 +7,10 @@ import {
   ApiAudioFeatures, AUDIO_FEATURES_URL, FeatureRecord, FeaturesReply, FeaturesRequest, FEATURES_BATCH, toFeatures,
 } from '../services/spotify-playlists';
 import { TrackStore } from '../services/track-store';
-import { retryDelaySec } from '../util/retry';
+import { patientFetch } from '../util/patient-fetch';
+import { installWorkerLog } from '../util/remote-log';
+
+installWorkerLog('features worker');
 
 /**
  * Background loading of audio features (BPM, key, energy, valence). Each request from the main
@@ -16,7 +19,6 @@ import { retryDelaySec } from '../util/retry';
  * IndexedDB (best effort) and posted back.
  */
 const reply = (m: FeaturesReply) => postMessage(m);
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 let token = '';
 let high: string[] = [];
@@ -37,31 +39,26 @@ function take(): string[] {
 }
 
 async function fetchBatch(ids: string[]): Promise<FeatureRecord[]> {
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`${AUDIO_FEATURES_URL}?ids=${ids.join(',')}`, { headers: { Authorization: `Bearer ${token}` } });
-    if (res.status === 401) {
-      reply({ type: 'unauthorized' });
-      throw new Stop();
-    }
-    if (res.status === 403) {
-      reply({ type: 'unavailable' });
-      high = [];
-      low = [];
-      throw new Stop();
-    }
-    if (res.status === 429 && attempt < 5) {
-      // Retry-After if readable, else 2, 4, 8, 16, 32 seconds.
-      await sleep(retryDelaySec(res, attempt) * 1000);
-      continue;
-    }
-    if (!res.ok) throw new Error(`Spotify API ${res.status} for audio-features`);
-    const body: { audio_features: (ApiAudioFeatures | null)[] } = await res.json();
-    // Results are in request order; null where Spotify has nothing.
-    return ids.map((id, i) => {
-      const a = body.audio_features?.[i];
-      return a ? { id, f: toFeatures(a) } : { id };
-    });
+  // Rate limits: Retry-After if readable, else 2, 4, 8, 16, 32 seconds.
+  const res = await patientFetch(`${AUDIO_FEATURES_URL}?ids=${ids.join(',')}`,
+    { headers: { Authorization: `Bearer ${token}` } }, { limits: 5, baseSec: 2 });
+  if (res.status === 401) {
+    reply({ type: 'unauthorized' });
+    throw new Stop();
   }
+  if (res.status === 403) {
+    reply({ type: 'unavailable' });
+    high = [];
+    low = [];
+    throw new Stop();
+  }
+  if (!res.ok) throw new Error(`Spotify API ${res.status} for audio-features`);
+  const body: { audio_features: (ApiAudioFeatures | null)[] } = await res.json();
+  // Results are in request order; null where Spotify has nothing.
+  return ids.map((id, i) => {
+    const a = body.audio_features?.[i];
+    return a ? { id, f: toFeatures(a) } : { id };
+  });
 }
 
 async function pump(): Promise<void> {

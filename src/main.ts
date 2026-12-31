@@ -8,6 +8,10 @@ import { App } from './app/app';
 import { OfflineError, SpotifyAuth } from './app/auth/spotify-auth';
 import { SPOTIFY_REDIRECT_URI } from './app/auth/spotify-config';
 import { showOfflinePage } from './app/offline-page';
+import { installLog } from './app/util/remote-log';
+
+// First, so that it sees every request and error.
+installLog();
 
 async function start(): Promise<void> {
   // Spotify accepts loopback redirect URIs only as 127.0.0.1, not localhost; tokens in localStorage

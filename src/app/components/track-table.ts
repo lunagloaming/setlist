@@ -5,7 +5,7 @@
 import { Component, DestroyRef, ElementRef, Injector, afterNextRender, computed, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { isPending, Track } from '../models/track';
 import { MusicLibrary } from '../services/music-library';
-import { PlaybackState } from '../services/playback-state';
+import { PlaybackState, UNAVAILABLE_TEXT } from '../services/playback-state';
 import { formatClock, formatDate } from '../util/format';
 import { SortKey, sortTracks } from '../util/sort';
 import { OPTIONAL_COLUMNS, OptionalColumn, TableColumns } from '../services/table-columns';
@@ -108,7 +108,8 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
         @let energy = f?.energy ?? t.energy;
         @let valence = f?.valence ?? t.valence;
         <div class="row" [class.playing]="isPlayingRow(t)" [class.hidden]="state.hiddenIds().has(t.id)"
-          [attr.title]="state.hiddenIds().has(t.id) ? 'Hidden: moved out of a playlist you can’t edit' : null"
+          [class.unavailable]="t.unavailable" [attr.aria-disabled]="t.unavailable ? true : null"
+          [attr.title]="state.hiddenIds().has(t.id) ? 'Hidden: moved out of a playlist you can’t edit' : t.unavailable ? unavailableText : null"
           (dblclick)="state.playClicked(t, sorted())" (mousedown)="keepSelection($event)">
           <span class="num">
             @if (isPlayingRow(t)) { <span class="note">♪</span> } @else { {{ i + 1 }} }
@@ -172,6 +173,7 @@ const FEATURE_SORTS: readonly SortKey[] = ['bpm', 'key', 'mood'];
     .body .row:hover { background: var(--hover); }
     .row.playing { background: var(--selected); color: var(--accent); }
     .row.hidden { opacity: .5; }
+    .row.unavailable { opacity: .4; filter: grayscale(1); }
     .num { text-align: center; color: var(--muted); font-size: 13px; }
     .note { color: var(--accent); }
     .title { display: flex; gap: 12px; align-items: center; min-width: 0; }
@@ -208,6 +210,7 @@ export class TrackTable {
 
   protected readonly rowHeight = ROW_HEIGHT;
   protected readonly pending = isPending;
+  protected readonly unavailableText = UNAVAILABLE_TEXT;
   /** Where the list is scrolled to and how tall it is on screen (px): which rows exist follows. */
   private readonly scrollTop = signal(0);
   private readonly viewHeight = signal(800);

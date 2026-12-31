@@ -4,7 +4,10 @@
  */
 /// <reference lib="webworker" />
 import { ApiPlaylistItem, Page, PagesReply, PagesWorkerMessage, playlistItemsUrl, toTracks } from '../services/spotify-playlists';
-import { retryDelaySec } from '../util/retry';
+import { fetchPage, Unauthorized } from '../util/patient-fetch';
+import { installWorkerLog } from '../util/remote-log';
+
+installWorkerLog('pages worker');
 
 /**
  * Fetches many pages of one playlist (a sort, a duplicate check or Emotionify needs all of it) off
@@ -14,10 +17,9 @@ import { retryDelaySec } from '../util/retry';
  */
 const CONCURRENCY = 4;
 const MAX_RETRIES = 6;
+const MAX_WAIT_SEC = 60;
 
 const reply = (m: PagesReply) => postMessage(m);
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-class Unauthorized extends Error {}
 
 let token = '';
 let id = '';
@@ -25,18 +27,8 @@ const line: number[] = [];
 let running = 0;
 let stopped = false;
 
-async function getPage(url: string): Promise<Page<ApiPlaylistItem>> {
-  for (let retry = 0; ; retry++) {
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
-    if (res.status === 401) throw new Unauthorized();
-    if (res.status === 429 && retry < MAX_RETRIES) {
-      await sleep(Math.min(60, retryDelaySec(res, retry, 1)) * 1000);
-      continue;
-    }
-    if (!res.ok) throw new Error(`Spotify API ${res.status} for ${url}`);
-    return res.json();
-  }
-}
+const getPage = (url: string) =>
+  fetchPage<Page<ApiPlaylistItem>>(url, token, { limits: MAX_RETRIES, maxWaitSec: MAX_WAIT_SEC });
 
 function pump(): void {
   while (!stopped && running < CONCURRENCY && line.length) {

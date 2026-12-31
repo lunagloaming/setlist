@@ -5,6 +5,10 @@
 /// <reference lib="webworker" />
 import { PlaylistCache, CachedPlaylist } from '../services/playlist-cache';
 import { ApiPlaylist, Page, toCached, WorkerReply, WorkerStart } from '../services/spotify-playlists';
+import { fetchPage, Unauthorized } from '../util/patient-fetch';
+import { installWorkerLog } from '../util/remote-log';
+
+installWorkerLog('playlists worker');
 
 /**
  * Background loading of everything past the first page of playlists (which the UI shows
@@ -19,10 +23,7 @@ addEventListener('message', async ({ data }: MessageEvent<WorkerStart>) => {
     const seen = new Set(all.map(f => f.id));
     let url = data.next;
     while (url) {
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${data.token}` }, cache: 'no-store' });
-      if (res.status === 401) return reply({ type: 'unauthorized' });
-      if (!res.ok) return reply({ type: 'error', message: `Spotify API ${res.status}` });
-      const page: Page<ApiPlaylist> = await res.json();
+      const page: Page<ApiPlaylist> = await fetchPage(url, data.token, { limits: 5 });
       const items = toCached(page, seen);
       all.push(...items);
       reply({ type: 'page', items });
@@ -32,6 +33,6 @@ addEventListener('message', async ({ data }: MessageEvent<WorkerStart>) => {
     await cache?.sync(all).catch(err => console.warn('Playlist cache write failed', err));
     reply({ type: 'done' });
   } catch (err) {
-    reply({ type: 'error', message: String(err) });
+    reply(err instanceof Unauthorized ? { type: 'unauthorized' } : { type: 'error', message: String(err) });
   }
 });

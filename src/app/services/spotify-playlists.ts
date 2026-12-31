@@ -108,6 +108,8 @@ export interface ApiTrack {
   artists?: { name: string }[];
   album?: { name: string; images?: ApiPlaylist['images'] };
   type?: string;
+  /** Present because we ask with a market: false if it can't be played there, not even as another release. */
+  is_playable?: boolean;
 }
 /** Spotify renamed the playlist item's `track` field to `item`; accept either. */
 export interface ApiPlaylistItem {
@@ -156,6 +158,7 @@ export function toTracks(page: Page<ApiPlaylistItem>): Track[] {
       imageUrl: thumbnail(t.album?.images),
       largeImageUrl: t.album?.images?.[0]?.url, // largest first
       addedAt: entry?.added_at ?? undefined,
+      ...(t.is_playable === false && t.id && { unavailable: true as const }),
     });
   }
   return out;

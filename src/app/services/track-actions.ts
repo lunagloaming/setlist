@@ -9,6 +9,7 @@ import { Emotionify } from './emotionify';
 import { MusicLibrary } from './music-library';
 import { PlaybackState } from './playback-state';
 import { Toasts } from './toasts';
+import { logEvent } from '../util/remote-log';
 import { LargePlaylists } from './large-playlists';
 
 /** One copy, move or delete, with what is needed to reverse it exactly. */
@@ -252,7 +253,7 @@ export class TrackActions {
       // Put it back first, then take it out of the target.
       if (a.kind === 'move' || a.kind === 'delete') {
         if (a.hidden) this.library.unhideTrack(a.sourceId!, a.track.id);
-        else await this.library.insertTrack(a.sourceId!, a.track, a.sourcePos!);
+        else await this.library.insertTrack(a.sourceId!, a.track, a.sourcePos!, true);
         a.kind = 'copy'; // the source is whole again; a retry only has the target left to clean up
       }
       if (a.targetId !== undefined && a.targetPos !== undefined) await this.library.removeTrack(a.targetId, a.track, a.targetPos);
@@ -262,6 +263,7 @@ export class TrackActions {
       throw err;
     }
     await this.refresh(a.sourceId, a.targetId);
+    logEvent('undo', { what, trackId: a.track.id, sourcePos: a.sourcePos, hidden: a.hidden, ...this.state.whereabouts(a.track.id, a.sourceId) });
     this.toasts.show(`Undid ${what}`, 'edit');
   }
 }

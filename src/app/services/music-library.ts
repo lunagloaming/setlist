@@ -109,7 +109,8 @@ export abstract class MusicLibrary {
   /** Append a track to the end of a playlist; resolves to the index it was added at. */
   abstract appendTrack(playlistId: string, track: Track): Promise<number>;
   /** Insert a track so it ends up at `position`. */
-  abstract insertTrack(playlistId: string, track: Track, position: number): Promise<void>;
+  /** `restore`: it is being put back, so it keeps the date it had here (Spotify dates it anew). */
+  abstract insertTrack(playlistId: string, track: Track, position: number, restore?: boolean): Promise<void>;
   /**
    * Remove a track, preferring the occurrence at `position`. Does nothing if it isn't there.
    * If the playlist can't be edited (someone else's, and we aren't a collaborator), the track is

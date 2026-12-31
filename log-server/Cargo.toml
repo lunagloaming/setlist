@@ -1,0 +1,16 @@
+[package]
+name = "setlist-log"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+description = "Setlist's diagnostic log: collects what goes wrong in the browser, one file per day"
+publish = false
+
+[dependencies]
+tiny_http = "0.12"
+serde_json = "1"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1

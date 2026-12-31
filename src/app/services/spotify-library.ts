@@ -15,6 +15,7 @@ import { Focus, MusicLibrary, ReorderProgress } from './music-library';
 import { Move } from '../util/emotionify';
 import { Pacer } from '../util/pacer';
 import { Limiter } from '../util/limiter';
+import { isBrokenPage, isPassing, PASSING_WAITS_MS } from '../util/patient-fetch';
 import { reconcile } from '../util/reconcile';
 import { Toasts } from './toasts';
 import { HiddenTracks } from './hidden-tracks';
@@ -31,6 +32,9 @@ const PACE_SLOW_MS = 1000;
 const MAX_RATE_LIMIT_WAIT_SEC = 60;
 /** Give up on a request after this many 429s in a row. */
 const MAX_RATE_LIMIT_RETRIES = 6;
+/** An ordinary request waits out this many rate limits, if each wait is at most so long. */
+const SHORT_LIMIT_RETRIES = 3;
+const SHORT_LIMIT_WAIT_SEC = 15;
 /** The library check after a page load fetches tracks only of playlists up to this long. */
 const BACKGROUND_MAX_TRACKS = 2000;
 /** A playlist up to this many pages long is refetched whole when it changes (see checkForChange). */
@@ -173,6 +177,7 @@ export class SpotifyLibrary extends MusicLibrary {
   private featuresSeq = 0;
   private lastFeaturesRequest: Omit<FeaturesRequest, 'token'> | null = null;
   private featuresRefreshed = false;
+  private featuresToken: string | undefined;
   readonly featuresAvailable = signal(!featuresRefusedRecently());
 
   /** Tracks "removed" from playlists we can't edit; see removeTrack(). */
@@ -251,6 +256,7 @@ export class SpotifyLibrary extends MusicLibrary {
       token = SpotifyAuth.accessToken();
     }
     if (!token) return;
+    this.featuresToken = token;
     this.featuresWorker ??= this.startFeaturesWorker();
     this.featuresWorker.postMessage({ token, ...req } satisfies FeaturesRequest);
   }
@@ -266,7 +272,7 @@ export class SpotifyLibrary extends MusicLibrary {
           // Token expired while the worker was running: refresh and resend once.
           if (!this.featuresRefreshed) {
             this.featuresRefreshed = true;
-            void SpotifyAuth.refresh().then(() => this.sendFeaturesRequest());
+            void SpotifyAuth.refresh(this.featuresToken).then(r => { if (r === 'ok') return this.sendFeaturesRequest(); return; });
           }
           break;
         case 'unavailable':
@@ -516,7 +522,7 @@ export class SpotifyLibrary extends MusicLibrary {
           finish();
           break;
         case 'unauthorized':
-          void SpotifyAuth.refresh(); // asked again, the next worker has the new token
+          void SpotifyAuth.refresh(token); // asked again, the next worker has the new token
           finish(new Error('The Spotify sign-in expired; trying again'));
           break;
         case 'error':
@@ -548,7 +554,7 @@ export class SpotifyLibrary extends MusicLibrary {
     const job = this.pageLimiter.run(async () => {
       // A newer copy replaced this one meanwhile (an edit, a change merged in): it asks for itself.
       if (this.details.get(id) !== entry) return;
-      const page = await this.loader.run(() => this.get<Page<ApiPlaylistItem>>(playlistItemsUrl(id, offset)), rateLimitOf);
+      const page = await this.loader.run(() => this.request<Page<ApiPlaylistItem>>(playlistItemsUrl(id, offset)), rateLimitOf);
       if (this.details.get(id) !== entry) return;
       this.fillPage(id, entry, offset, toTracks({ ...page, offset }));
     }, urgent).finally(() => this.countPages(id, 0, 1));
@@ -667,7 +673,7 @@ export class SpotifyLibrary extends MusicLibrary {
       this.countPages(id, todo.length, 0);
       return Promise.all(todo.map(n => this.pageLimiter.run(async () => {
         try {
-          const page = await this.loader.run(() => this.get<Page<ApiPlaylistItem>>(playlistItemsUrl(id, n * ITEMS_PAGE)), rateLimitOf);
+          const page = await this.loader.run(() => this.request<Page<ApiPlaylistItem>>(playlistItemsUrl(id, n * ITEMS_PAGE)), rateLimitOf);
           total = page.total ?? total;
           pages.set(n, toTracks({ ...page, offset: n * ITEMS_PAGE }));
         } finally {
@@ -793,15 +799,16 @@ export class SpotifyLibrary extends MusicLibrary {
     return position;
   }
 
-  async insertTrack(playlistId: string, track: Track, position: number): Promise<void> {
+  async insertTrack(playlistId: string, track: Track, position: number, restore = false): Promise<void> {
     const tracks = await this.knownTracks(playlistId);
     const at = Math.max(0, Math.min(position, tracks.length));
     const r = await this.get<{ snapshot_id: string }>(itemsUrl(playlistId), {
       method: 'POST',
       body: { uris: [trackUri(track)], position: at },
     });
-    // Spotify dates the entry now, wherever the track came from.
-    const added = { ...track, addedAt: new Date().toISOString() };
+    // Spotify dates the entry now, wherever the track came from. One put back by an undo keeps its
+    // date in our copy, or a list sorted by date would show it at the far end instead of its place.
+    const added = { ...track, addedAt: (restore && track.addedAt) || new Date().toISOString() };
     await this.applyChange(playlistId, r.snapshot_id, ts => {
       const next = [...ts];
       next.splice(Math.min(at, ts.length), 0, added);
@@ -890,7 +897,7 @@ export class SpotifyLibrary extends MusicLibrary {
     this.trackWorker?.postMessage({ type: 'skip', id } satisfies TracksWorkerMessage);
     this.trackJobDone(id); // the worker drops it; it loads here, as wanted
     if (count > 0) return { tracks: Array.from({ length: count }, pendingTrack), save: true };
-    const page = await this.loader.run(() => this.get<Page<ApiPlaylistItem>>(playlistItemsUrl(id)), rateLimitOf);
+    const page = await this.loader.run(() => this.request<Page<ApiPlaylistItem>>(playlistItemsUrl(id)), rateLimitOf);
     const tracks = toTracks({ ...page, offset: 0 });
     while (tracks.length < (page.total ?? 0)) tracks.push(pendingTrack());
     return { tracks, save: true };
@@ -1047,7 +1054,7 @@ export class SpotifyLibrary extends MusicLibrary {
   }
 
   private loadRest(token: string, next: string, first: CachedPlaylist[], progressive: boolean,
-    loaded: (n: number) => void): Promise<void> {
+    loaded: (n: number) => void, renewed = false): Promise<void> {
     return new Promise((resolve, reject) => {
       const worker = new Worker(new URL('../workers/playlists.worker', import.meta.url), { type: 'module' });
       const fresh = [...first];
@@ -1068,9 +1075,14 @@ export class SpotifyLibrary extends MusicLibrary {
             finish(resolve);
             break;
           case 'unauthorized':
-            SpotifyAuth.clear();
-            void SpotifyAuth.login();
-            break; // the page is navigating away
+            // Renew the sign-in and start over, once; only if it is really over, sign in again.
+            finish(() => void SpotifyAuth.refresh(token).then(r => {
+              const fresh = SpotifyAuth.accessToken();
+              if (r === 'ok' && fresh && !renewed) return this.loadRest(fresh, next, first, progressive, loaded, true);
+              if (r === 'rejected') return this.signInAgain<void>();
+              throw new Error('Spotify unreachable');
+            }).then(resolve, reject));
+            break;
           case 'error':
             finish(() => reject(new Error(data.message)));
             break;
@@ -1098,19 +1110,53 @@ export class SpotifyLibrary extends MusicLibrary {
    * `waiting` hears each wait, in seconds. See util/pacer.
    */
   private paced<T>(url: string, init: { method?: string; body?: unknown } = {}, waiting?: (sec: number) => void): Promise<T> {
-    return this.pacer.run(() => this.get<T>(url, init), rateLimitOf, waiting);
+    return this.pacer.run(() => this.request<T>(url, init), rateLimitOf, waiting);
   }
 
+  /** request(), for a single one: a short rate limit is waited out. */
   private async get<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-    let token = SpotifyAuth.accessToken();
-    if (!token) {
-      const r = await SpotifyAuth.refresh();
-      // Offline: keep tokens and the cached list rather than bouncing to login.
-      if (r === 'network') throw new Error('Spotify unreachable');
-      if (r === 'ok') token = SpotifyAuth.accessToken();
+    for (let limited = 0; ; limited++) {
+      try {
+        return await this.request<T>(url, init);
+      } catch (err) {
+        const asked = rateLimitOf(err);
+        if (asked === false || limited >= SHORT_LIMIT_RETRIES) throw err;
+        const sec = asked ?? 2 ** limited * (1 + 0.25 * Math.random());
+        if (sec > SHORT_LIMIT_WAIT_SEC) throw err;
+        await new Promise(resolve => setTimeout(resolve, sec * 1000));
+      }
     }
-    const res = token
-      ? await fetch(url, {
+  }
+
+  /** The sign-in is over: start again with the PKCE flow. Never settles: the page goes to Spotify. */
+  private async signInAgain<T>(): Promise<T> {
+    SpotifyAuth.clear();
+    await SpotifyAuth.login();
+    return new Promise<T>(() => {});
+  }
+
+  /**
+   * A Spotify Web API request. The sign-in is renewed when it has run out (or Spotify says so), and
+   * reading is tried again after server errors and dropped connections. Changes aren't: one that
+   * got an error may still have been made, and repeating it could add a track twice.
+   */
+  private async request<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+    const reading = !init.method || init.method === 'GET';
+    let refused: string | undefined;
+    for (let failed = 0; ;) {
+      let token = SpotifyAuth.accessToken();
+      if (!token || token === refused) {
+        const r = await SpotifyAuth.refresh(refused);
+        // Keep the sign-in and the cached list rather than bouncing to the sign-in page.
+        if (r === 'network') throw new Error('Spotify unreachable');
+        token = r === 'ok' ? SpotifyAuth.accessToken() : null;
+        if (!token) return this.signInAgain<T>();
+      }
+      const again = reading && failed < PASSING_WAITS_MS.length;
+      const pause = () => new Promise(resolve => setTimeout(resolve, PASSING_WAITS_MS[failed++]));
+      let res: Response;
+      try {
+        res = await fetch(url, {
           method: init.method,
           headers: {
             Authorization: `Bearer ${token}`,
@@ -1121,21 +1167,35 @@ export class SpotifyLibrary extends MusicLibrary {
           // HTTP cache, which would keep showing the old snapshot until its copy expired. Audio
           // features never change, so those may come from it.
           ...(!url.startsWith(AUDIO_FEATURES_URL) && { cache: 'no-store' as const }),
-        })
-      : null;
-    if (!res || res.status === 401) {
-      // Token missing or rejected: start over with the PKCE flow.
-      SpotifyAuth.clear();
-      await SpotifyAuth.login();
-      return new Promise<T>(() => {});
+        });
+      } catch (err) {
+        if (!again) throw err;
+        await pause();
+        continue;
+      }
+      if (res.status === 401 && refused === undefined) { // nothing was done: safe to repeat, changes too
+        refused = token;
+        continue;
+      }
+      if (res.status === 401) return this.signInAgain<T>(); // a brand-new token refused as well
+      if (again && isPassing(res.status)) {
+        await pause();
+        continue;
+      }
+      if (!res.ok) {
+        const detail = await res.json().then(j => j?.error?.message as string | undefined, () => undefined);
+        const retryAfter = Number(res.headers.get('Retry-After')); // often unreadable cross-origin
+        throw new SpotifyApiError(res.status, `Spotify API ${res.status}${detail ? `: ${detail}` : ''} for ${url}`,
+          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
+      }
+      const body = await res.json();
+      if (reading && isBrokenPage(body)) {
+        if (!again) throw new Error(`Spotify sent an empty answer for ${url}`);
+        await pause();
+        continue;
+      }
+      return body;
     }
-    if (!res.ok) {
-      const detail = await res.json().then(j => j?.error?.message as string | undefined, () => undefined);
-      const retryAfter = Number(res.headers.get('Retry-After')); // often unreadable cross-origin
-      throw new SpotifyApiError(res.status, `Spotify API ${res.status}${detail ? `: ${detail}` : ''} for ${url}`,
-        Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined);
-    }
-    return res.json();
   }
 }
 

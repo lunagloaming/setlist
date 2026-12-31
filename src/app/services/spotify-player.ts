@@ -7,7 +7,8 @@ import { SpotifyAuth } from '../auth/spotify-auth';
 import { Track } from '../models/track';
 import { API, colorFor, thumbnail } from './spotify-playlists';
 import { Toasts } from './toasts';
-import { retryDelaySec } from '../util/retry';
+import { logEvent } from '../util/remote-log';
+import { patientFetch } from '../util/patient-fetch';
 
 /** The parts of the Spotify Web Playback SDK we use. */
 interface SdkImage { url: string; width?: number | null; height?: number | null }
@@ -45,6 +46,8 @@ declare global {
 
 const SDK_URL = 'https://sdk.scdn.co/spotify-player.js';
 const READY_TIMEOUT_MS = 15_000;
+/** For a player that has loaded before and only has to connect again. */
+const RECONNECT_TIMEOUT_MS = 6_000;
 /** After asking for a track to play, how long to wait for the player to report it actually playing. */
 const START_TIMEOUT_MS = 4_000;
 /** When Spotify rate-limits a request, wait and retry if it asks for at most this long. */
@@ -55,6 +58,14 @@ const MAX_RATE_LIMIT_RETRIES = 3;
  * then answers 404. How long to wait before each further try on a device that hasn't played yet.
  */
 const NEW_DEVICE_WAITS_MS = [500, 1000, 2000, 4000];
+/** The same for a player that has connected again. */
+const RECONNECTED_WAITS_MS = [500, 1000, 2000];
+/** A device this old is known to Spotify: if it says otherwise (404), the device is gone. */
+const SETTLED_MS = 15_000;
+/** In the background for this long, a phone has probably cut the player off without telling it. */
+const AWAY_MS = 10_000;
+/** After a refusal (403) that may only be the player not having settled yet. */
+const REFUSED_WAIT_MS = 700;
 
 /** What the player reports about the track it has loaded. */
 export interface EngineState {
@@ -88,6 +99,8 @@ export class SpotifyPlayer {
   /** Settles when the play request in flight (if any) has finished. */
   private playChain: Promise<void> = Promise.resolve();
   private ready: Promise<string>;
+  /** Told the device id whenever the current player reports one. */
+  private deviceReady: (deviceId: string) => void = () => {};
   /** Whether this browser's player can play: shown in the mobile interface's settings. */
   readonly status = signal<'starting' | 'ready' | 'failed'>('starting');
   /**
@@ -95,6 +108,11 @@ export class SpotifyPlayer {
    * its player off from Spotify without the player noticing, and resume() would then do nothing.
    */
   private maybeGone = false;
+  private hiddenAt: number | null = null;
+  /** When the current device was announced. */
+  private readyAt = 0;
+  /** reconnect() is under way: its own disconnect isn't news, and nobody else should connect. */
+  private reconnecting = false;
   /** The track the device has loaded (whatever its state), or null. */
   private loadedId: string | null = null;
   private last: EngineState | null = null;
@@ -106,43 +124,92 @@ export class SpotifyPlayer {
   private expecting: string | null = null;
   private onState: (s: EngineState) => void = () => {};
   private onEnded: () => void = () => {};
+  private onStopped: () => void = () => {};
 
   constructor() {
-    this.ready = this.whenReady(resolve => this.startSdk(resolve));
+    this.ready = this.whenReady(() => this.loadSdk());
     this.ready.catch(err => this.fail(err));
     if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches) {
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') this.maybeGone = true;
+        if (document.visibilityState !== 'visible') {
+          this.hiddenAt = Date.now();
+          return;
+        }
+        this.maybeGone = true;
+        const away = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt;
+        this.hiddenAt = null;
+        const playing = !!this.last && !this.last.paused;
+        if (!this.player || playing || this.expecting !== null || this.reconnecting) return;
+        // Probably cut off while in the background, even if the player hasn't noticed: connect
+        // now, so that it is ready by the next tap.
+        if (!this.deviceId || away >= AWAY_MS) {
+          this.reconnect().catch(() => {}); // the next play deals with it
+          this.onStopped();
+        }
       });
     }
   }
 
-  private whenReady(start: (ready: (deviceId: string) => void) => void): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
+  /** A device from the current player, or an error after `ms`; `start` sets things going. */
+  private whenReady(start: () => void, ms = READY_TIMEOUT_MS): Promise<string> {
+    const ready = new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.status.set('failed');
+        if (this.deviceReady === arrived) this.status.set('failed');
         reject(new Error('The Spotify player did not start'));
-      }, READY_TIMEOUT_MS);
-      start(id => { clearTimeout(timer); resolve(id); });
+      }, ms);
+      const arrived = (id: string) => { clearTimeout(timer); resolve(id); };
+      this.deviceReady = arrived;
+      start();
     });
+    ready.catch(() => {}); // whoever waits for it reports it
+    return ready;
   }
 
-  /** Spotify no longer knows this browser's player: replace it with a new one (a new device). */
-  private restart(): Promise<string> {
-    const old = this.player;
-    this.player = null; // from here on the old one's reports are ignored
+  /** The device is gone, and what it had loaded with it: resume() would do nothing now. */
+  private forgetDevice(): void {
     this.deviceId = null;
     this.loadedId = null;
     this.last = null;
     this.transferred = false;
     this.proven = false;
     this.status.set('starting');
-    old?.disconnect();
-    this.ready = this.whenReady(resolve => {
-      if (window.Spotify) this.createPlayer(resolve);
-    });
-    this.ready.catch(() => {}); // whoever asked for the restart reports it
+  }
+
+  /**
+   * Connect the player we have again. Always tried before replace(): iOS lets a player make sound
+   * only after a tap reached it, and this one has had its tap; a new one can't have (it takes
+   * seconds to load, and by then the tap that asked for it no longer counts).
+   */
+  private reconnect(): Promise<string> {
+    const player = this.player;
+    if (!player) return Promise.reject(new Error('The Spotify player did not start'));
+    logEvent('player', { event: 'reconnect', device: !!this.deviceId });
+    this.forgetDevice();
+    this.reconnecting = true;
+    this.ready = this.whenReady(() => {
+      // A player cut off in the background believes it is connected, and connect() alone does nothing.
+      player.disconnect();
+      void player.connect();
+    }, RECONNECT_TIMEOUT_MS);
+    const done = () => { if (this.player === player) this.reconnecting = false; };
+    this.ready.then(done, done);
     return this.ready;
+  }
+
+  /** The last resort: a new player. It is then kept, so that the next tap reaches it. */
+  private replace(): Promise<string> {
+    logEvent('player', { event: 'replace' });
+    const old = this.player;
+    this.player = null; // from here on the old one's reports are ignored
+    this.reconnecting = false;
+    this.forgetDevice();
+    old?.disconnect();
+    return this.ready = this.whenReady(() => { if (window.Spotify) this.createPlayer(); else this.loadSdk(); });
+  }
+
+  /** A working device again, whatever that takes. */
+  private recover(): Promise<string> {
+    return this.reconnect().catch(() => this.replace());
   }
 
   /**
@@ -151,11 +218,15 @@ export class SpotifyPlayer {
    */
   activate(): void {
     void this.player?.activateElement().catch(() => {});
-    if (!this.deviceId) void this.player?.connect();
+    if (!this.deviceId && !this.reconnecting) void this.player?.connect();
   }
 
-  /** `state`: every change the player reports for a track; `ended`: a track finished on its own. */
-  listen(state: (s: EngineState) => void, ended: () => void): void {
+  /**
+   * `state`: every change the player reports for a track; `ended`: a track finished on its own;
+   * `stopped`: the music stopped (or never started) without the player reporting a paused track.
+   */
+  listen(state: (s: EngineState) => void, ended: () => void, stopped: () => void = () => {}): void {
+    this.onStopped = stopped;
     this.onState = state;
     this.onEnded = ended;
   }
@@ -171,8 +242,9 @@ export class SpotifyPlayer {
    * (holding the down arrow would otherwise send a request per key repeat and use up the rate limit).
    */
   async play(trackId: string, positionMs: number): Promise<void> {
-    void this.player?.activateElement().catch(() => {}); // synchronous part of the click
+    this.activate(); // synchronous part of the click
     if (trackId.startsWith('local:')) throw this.fail(new Error("Local files can't be played here"));
+    logEvent('play', { trackId, positionMs: Math.round(positionMs), loaded: this.loadedId, status: this.status() });
     this.expecting = trackId;
     const seq = ++this.playSeq;
     const previous = this.playChain;
@@ -182,9 +254,12 @@ export class SpotifyPlayer {
       await previous;
       if (seq !== this.playSeq) return; // a later play() replaced this one
       const latest = () => seq === this.playSeq;
-      let res = await this.playOn(this.deviceId ?? await this.ready.catch(() => this.restart()), trackId, positionMs, latest);
+      let res = await this.playOn(this.deviceId ?? await this.ready.catch(() => this.recover()), trackId, positionMs, latest);
       if (res?.status === 404) { // it has dropped out of Spotify (a phone does that to pages in the background)
-        res = await this.playOn(await this.restart(), trackId, positionMs, latest);
+        const before = this.player;
+        res = await this.playOn(await this.recover(), trackId, positionMs, latest, RECONNECTED_WAITS_MS);
+        // Not if recover() already had to make a new one.
+        if (res?.status === 404 && this.player === before) res = await this.playOn(await this.replace(), trackId, positionMs, latest);
       }
       if (!res) return; // a later play() replaced this one
       if (!res.ok) throw new Error(await describe(res));
@@ -204,18 +279,28 @@ export class SpotifyPlayer {
    * again: once if it has played before, else for a while, as it may only just have been made.
    * Null if, while waiting, this play was replaced by a later one.
    */
-  private async playOn(deviceId: string, trackId: string, positionMs: number, latest: () => boolean): Promise<Response | null> {
+  private async playOn(deviceId: string, trackId: string, positionMs: number, latest: () => boolean,
+    newWaits = NEW_DEVICE_WAITS_MS): Promise<Response | null> {
     const transfer = () => this.api('PUT', '/me/player', { device_ids: [deviceId], play: false });
     const play = () => this.api('PUT', `/me/player/play?device_id=${deviceId}`,
       { uris: [`spotify:track:${trackId}`], position_ms: Math.max(0, Math.round(positionMs)) });
+    if (!latest()) return null; // paused or replaced while the player was connecting
     if (!this.transferred) {
       await transfer();
       this.transferred = true;
     }
     let res = await play();
-    for (const wait of this.proven ? [0] : NEW_DEVICE_WAITS_MS) {
+    for (const wait of this.proven || Date.now() - this.readyAt > SETTLED_MS ? [0] : newWaits) {
       if (res.status !== 404) break;
       if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      if (!latest()) return null;
+      await transfer();
+      res = await play();
+    }
+    // "Restriction violated": Spotify won't take the command in the state it thinks the player is
+    // in. Making the device the active one again clears that up if anything does; once is enough.
+    if (res.status === 403 && !(await premiumRequired(res))) {
+      await new Promise(resolve => setTimeout(resolve, REFUSED_WAIT_MS));
       if (!latest()) return null;
       await transfer();
       res = await play();
@@ -232,6 +317,8 @@ export class SpotifyPlayer {
     const timer = setTimeout(() => {
       this.startWatch = null;
       if (this.expecting === trackId) this.expecting = null;
+      this.maybeGone = true; // the next tap asks Spotify to play, rather than this player to resume
+      this.onStopped();
       this.toasts.show("Playback didn't start (the browser may be blocking autoplay); press play to continue", 'autoplay');
     }, START_TIMEOUT_MS);
     this.startWatch = { trackId, timer };
@@ -244,6 +331,11 @@ export class SpotifyPlayer {
 
   async pause(): Promise<void> {
     this.cancelStartWatch();
+    if (this.expecting !== null) { // still starting: call that off
+      this.playSeq++;
+      this.expecting = null;
+    }
+    if (!this.loadedId) return;
     await this.player?.pause().catch(err => this.fail(err));
   }
 
@@ -264,8 +356,8 @@ export class SpotifyPlayer {
     return e;
   }
 
-  private startSdk(ready: (deviceId: string) => void): void {
-    window.onSpotifyWebPlaybackSDKReady = () => this.createPlayer(ready);
+  private loadSdk(): void {
+    window.onSpotifyWebPlaybackSDKReady = () => { if (!this.player) this.createPlayer(); };
     const script = document.createElement('script');
     script.src = SDK_URL;
     script.async = true;
@@ -273,7 +365,7 @@ export class SpotifyPlayer {
     document.head.appendChild(script);
   }
 
-  private createPlayer(ready: (deviceId: string) => void): void {
+  private createPlayer(): void {
     const player = new window.Spotify!.Player({
       name: 'Setlist',
       getOAuthToken: cb => void this.token().then(cb, () => cb('')),
@@ -281,14 +373,24 @@ export class SpotifyPlayer {
     this.player = player;
     // A player that has been replaced (see restart) may still report as it goes: ignore it.
     const on = (event: string, cb: (arg: any) => void) =>
-      player.addListener(event, arg => { if (this.player === player) cb(arg); });
+      player.addListener(event, arg => {
+        if (event !== 'player_state_changed') logEvent('player', { event, message: arg?.message, current: this.player === player });
+        if (this.player === player) cb(arg);
+      });
     const broken = (message: string) => { this.status.set('failed'); this.fail(new Error(message)); };
     on('ready', ({ device_id }) => {
       this.deviceId = device_id;
+      this.readyAt = Date.now();
       this.status.set('ready');
-      ready(device_id);
+      this.deviceReady(device_id);
     });
-    on('not_ready', () => { this.deviceId = null; this.transferred = false; this.proven = false; this.status.set('starting'); });
+    on('not_ready', () => {
+      if (this.reconnecting) return;
+      this.forgetDevice();
+      this.cancelStartWatch();
+      // It often comes back by itself; a play meanwhile waits for that.
+      this.ready = this.whenReady(() => {}, RECONNECT_TIMEOUT_MS);
+    });
     on('player_state_changed', (s: SdkState | null) => this.handleState(s));
     on('initialization_error', ({ message }) => broken(`Playback isn't supported in this browser (${message})`));
     on('authentication_error', ({ message }) => broken(`Spotify sign-in problem: ${message}`));
@@ -300,14 +402,20 @@ export class SpotifyPlayer {
 
   private handleState(s: SdkState | null): void {
     if (!s) { // the device lost its playback (e.g. transferred away)
+      logEvent('player', { event: 'lost playback', loaded: this.loadedId });
       this.loadedId = null;
       this.last = null;
       this.cancelStartWatch();
+      if (this.expecting === null) this.onStopped();
       return;
     }
     const cur = s.track_window.current_track;
     const trackId = cur.linked_from?.id ?? cur.id;
     if (!trackId || (cur.type && cur.type !== 'track')) return; // an episode or an ad
+    if (this.loadedId !== trackId) logEvent('player', { event: 'track', trackId, from: this.loadedId, expecting: this.expecting, paused: s.paused });
+    else if (this.last && this.last.paused !== s.paused) {
+      logEvent('player', { event: s.paused ? 'paused' : 'playing', trackId, positionMs: Math.round(s.position), hidden: document.visibilityState !== 'visible' });
+    }
     this.loadedId = trackId;
     if (this.expecting === trackId) this.expecting = null;
     const state: EngineState = {
@@ -335,28 +443,23 @@ export class SpotifyPlayer {
   }
 
   private async api(method: string, path: string, body?: unknown): Promise<Response> {
-    for (let attempt = 0, limited = 0; ; attempt++) {
-      const res = await fetch(API + path, {
-        method,
-        headers: { Authorization: `Bearer ${await this.token()}`, 'Content-Type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      if (res.status === 401 && attempt === 0) {
-        await SpotifyAuth.refresh();
-        continue;
-      }
-      // Rate limited (the limit is shared with the background library downloads): wait it out if short.
-      // Without a readable Retry-After, back off 1, 2, 4 seconds.
-      if (res.status === 429 && limited < MAX_RATE_LIMIT_RETRIES) {
-        const wait = retryDelaySec(res, limited++, 1);
-        if (wait <= MAX_RATE_LIMIT_WAIT_SEC) {
-          await new Promise(resolve => setTimeout(resolve, wait * 1000));
-          continue;
-        }
-      }
-      return res;
-    }
+    // Rate limited (the limit is shared with the background library downloads): wait it out if short.
+    // Playing the same track twice does no harm, so these are repeated after server errors as well.
+    const ask = (token: string) => patientFetch(API + path, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }, { limits: MAX_RATE_LIMIT_RETRIES, maxWaitSec: MAX_RATE_LIMIT_WAIT_SEC });
+    const token = await this.token();
+    const res = await ask(token);
+    if (res.status !== 401) return res;
+    await SpotifyAuth.refresh(token);
+    return ask(await this.token());
   }
+}
+
+async function premiumRequired(res: Response): Promise<boolean> {
+  return res.clone().json().then(j => j?.error?.reason === 'PREMIUM_REQUIRED', () => false);
 }
 
 /** A track as the player reports it, in Setlist's own form. */
@@ -385,6 +488,7 @@ async function describe(res: Response): Promise<string> {
   try {
     const j = await res.json();
     if (j?.error?.reason === 'PREMIUM_REQUIRED') return 'Spotify Premium is required for playback';
+    if (res.status === 403) return `Spotify won't play this song; it may not be available in your country (${j?.error?.message ?? 'no reason given'})`;
     if (j?.error?.message) return `Spotify: ${j.error.message}`;
   } catch { /* no body */ }
   return `Spotify API ${res.status}`;

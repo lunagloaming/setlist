@@ -78,6 +78,7 @@ a sort you chose there still decides the order in which tracks play.
 
 ### Playing music
 
+- Songs Spotify doesn't offer in your country are grey, and playback skips them.
 - Double-click a track to play it. It starts a fifth of the way in, which skips most intros. So does a track you skip to
   with `↑` / `↓` or the previous and next buttons, the track that plays after a move or delete, and the track
   that follows one that ended on its own.
@@ -250,6 +251,13 @@ also written to the browser's developer console.
 - **Sign-in loops or permission errors**: if Setlist gains new permissions, you're asked to approve them again.
   If that doesn't resolve it, clear the site's data in your browser and sign in again.
 
+### Diagnostic log
+
+Where the site's owner runs the log service (`log-server/`), Setlist sends it what goes wrong in your browser: failed
+requests and Spotify's answers to them, sign-in problems, player events including the ids of tracks played, messages
+shown, the browser's name and version, and how many requests were made. It never sends your sign-in, and names of
+playlists in quotes are left out of messages. Without the service, nothing is collected.
+
 ## Building and installing
 
 ### Requirements
@@ -308,6 +316,7 @@ than `http://127.0.0.1:4200/`, register that address as a Redirect URI in the Sp
 - `src/app/workers/`: web workers that load playlists, tracks and audio features in the background.
 - `src/app/auth/`: Spotify sign-in and its configuration.
 - `src/app/util/`: formatting and sorting helpers.
+- `server/`: the cloud backup service. `log-server/`: the diagnostic log service. Both optional.
 
 Built with Angular 21.
 

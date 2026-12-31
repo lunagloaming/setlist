@@ -25,6 +25,8 @@ export interface Track {
   addedAt?: string;
   /** Artwork URL, when the source provides one. */
   imageUrl?: string;
+  /** Spotify doesn't offer it in the user's country: listed, but skipped when playing. */
+  unavailable?: true;
   /** Largest artwork, shown when hovering the now-playing image. */
   largeImageUrl?: string;
 }
