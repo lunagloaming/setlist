@@ -30,6 +30,24 @@ export interface Patience {
   maxWaitSec?: number;
   /** The first wait when Spotify doesn't say how long (then twice that, ...). */
   baseSec?: number;
+  /** Give up on each try after this long without an answer (iOS can leave a request hanging after a suspension). */
+  timeoutMs?: number;
+  /** Asked before each further try: true if the answer no longer matters, so there is no point in one. */
+  stop?: () => boolean;
+}
+
+/** fetch(), failing with a TimeoutError if there is no answer within `ms`. */
+async function fetchWithin(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const passOn = () => ctrl.abort(init.signal?.reason);
+  if (init.signal?.aborted) passOn(); else init.signal?.addEventListener('abort', passOn, { once: true });
+  const timer = setTimeout(() => ctrl.abort(new DOMException('Spotify did not answer', 'TimeoutError')), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', passOn);
+  }
 }
 
 /**
@@ -40,9 +58,11 @@ export interface Patience {
 export async function patientFetch(url: string, init: RequestInit, p: Patience): Promise<Response> {
   for (let failed = 0, limited = 0; ;) {
     let res: Response | null = null;
+    let error: unknown;
     try {
-      res = await fetch(url, init);
+      res = await (p.timeoutMs ? fetchWithin(url, init, p.timeoutMs) : fetch(url, init));
     } catch (err) {
+      error = err;
       if ((err as Error)?.name === 'AbortError' || failed >= PASSING_WAITS_MS.length) throw err;
     }
     if (res?.status === 429 && limited < p.limits) {
@@ -53,6 +73,10 @@ export async function patientFetch(url: string, init: RequestInit, p: Patience):
       await sleep(PASSING_WAITS_MS[failed++], init.signal);
     } else {
       return res!;
+    }
+    if (p.stop?.()) {
+      if (res) return res;
+      throw error;
     }
   }
 }

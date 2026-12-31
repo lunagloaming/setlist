@@ -4,6 +4,7 @@
  */
 import { TestBed } from '@angular/core/testing';
 import { SpotifyPlayer } from './spotify-player';
+import { Toasts } from './toasts';
 
 /** A stand-in for Spotify's SDK: every player made, with a way to send it events. */
 class FakePlayer {
@@ -254,5 +255,212 @@ describe('SpotifyPlayer', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     await refused;
     expect(FakePlayer.made.length).toBe(2);
+  });
+
+  /** A report from the player, with its position and the tracks before. */
+  const report = (id: string, paused: boolean, position = 0, prev: string[] = []) =>
+    FakePlayer.made[0].on.get('player_state_changed')!({ paused, position, track_window: { current_track: { id, uri: '' }, previous_tracks: prev.map(p => ({ id: p, uri: '' })) } });
+  /** Holds play requests for `id` until released. */
+  function hold(id: string) {
+    const inner = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      if (url.includes('device_id=') && String(init.body).includes(`track:${id}"`)) {
+        await Promise.race([gate, new Promise((_, no) => init.signal?.addEventListener('abort', () => no(init.signal!.reason)))]);
+      }
+      return inner(url, init);
+    }) as typeof fetch;
+    return release;
+  }
+
+  it('pausing a track that has started pauses it, no warning', async () => {
+    known = ['device1'];
+    const player = start();
+    const show = vi.spyOn(TestBed.inject(Toasts), 'show');
+    const release = hold('x');
+    const played = player.play('x', 0);
+    release(); await played;
+    report('x', false);
+    await player.pause();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(FakePlayer.made[0].paused).toBe(1);
+    expect(show).not.toHaveBeenCalled();
+  });
+  it('a held request that is released lets the next play through, quietly', async () => {
+    known = ['device1'];
+    const player = start();
+    let ended = 0, stopped = 0;
+    player.listen(() => {}, () => ended++, () => stopped++);
+    const release = hold('x');
+    const a = player.play('x', 0);
+    await vi.advanceTimersByTimeAsync(10);
+    const b = player.play('y', 0);
+    release(); await Promise.all([a, b]);
+    report('y', false, 1000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(playedOn.length).toBe(2);
+    expect([ended, stopped]).toEqual([0, 0]);
+    report('y', true, 0, ['y']);
+    expect(ended).toBe(1);
+  });
+  it('pause while the play request is with Spotify: the music does not start', async () => {
+    known = ['device1'];
+    const player = start();
+    const states: boolean[] = [];
+    player.listen(s => states.push(s.paused), () => {});
+    const release = hold('x');
+    const played = player.play('x', 0);
+    await vi.advanceTimersByTimeAsync(50);
+    await player.pause();
+    release();
+    await vi.advanceTimersByTimeAsync(50);
+    await played;
+    report('x', false); // Spotify starts it
+    await vi.advanceTimersByTimeAsync(50);
+    expect(FakePlayer.made[0].paused).toBe(1);
+  });
+
+  it('pause while the request is out: no false "did not start" warning', async () => {
+    known = ['device1'];
+    const player = start();
+    const show = vi.spyOn(TestBed.inject(Toasts), 'show');
+    const release = hold('x');
+    const played = player.play('x', 0);
+    await vi.advanceTimersByTimeAsync(50);
+    await player.pause();
+    release();
+    await played;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(show.mock.calls.map(c => c[0])).toEqual([]);
+  });
+
+  it('an overtaken play does not raise the start alarm for the newer one', async () => {
+    known = ['device1'];
+    const player = start();
+    let stopped = 0;
+    player.listen(() => {}, () => {}, () => stopped++);
+    const rx = hold('x'), ry = hold('y');
+    const a = player.play('x', 0);
+    await vi.advanceTimersByTimeAsync(10);
+    const b = player.play('y', 0);
+    rx();
+    await vi.advanceTimersByTimeAsync(4500); // y still with Spotify (slow, or waiting out a rate limit)
+    expect(stopped).toBe(0);
+    ry(); await Promise.all([a, b]);
+  });
+
+  it('the old track ending while the next one starts is not an end', async () => {
+    known = ['device1'];
+    const player = start();
+    let ended = 0;
+    player.listen(() => {}, () => ended++);
+    await player.play('x', 0);
+    report('x', false, 1000);
+    const release = hold('y');
+    const p = player.play('y', 0); // user pressed next in the last moments of x
+    report('x', true, 0, ['x']);
+    release(); await p;
+    expect(ended).toBe(0);
+  });
+
+  it('a request that never answers does not block later plays for good', async () => {
+    known = ['device1'];
+    const player = start();
+    hold('x'); // never released
+    void player.play('x', 0);
+    await vi.advanceTimersByTimeAsync(10);
+    void player.play('y', 0);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(playedOn.length).toBe(1);
+  });
+
+  it('losing the device while playing tells the app the music stopped', async () => {
+    known = ['device1'];
+    const player = start();
+    let stopped = 0;
+    player.listen(() => {}, () => {}, () => stopped++);
+    await player.play('x', 0);
+    report('x', false, 1000);
+    FakePlayer.made[0].drop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(stopped).toBeGreaterThan(0);
+  });
+
+  it('an overtaken play that fails does not reject into the newer one', async () => {
+    known = ['device1'];
+    const player = start();
+    const inner = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      if (String(init.body).includes('track:x"')) { await new Promise(r => setTimeout(r, 100)); return new Response('{"error":{"message":"nope"}}', { status: 400 }); }
+      return inner(url, init);
+    }) as typeof fetch;
+    let failed = 0;
+    void player.play('x', 0).catch(() => failed++);
+    await vi.advanceTimersByTimeAsync(10);
+    void player.play('y', 0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(failed).toBe(0);
+  });
+
+  it('paused in the middle of a skip, does not report the track before as one picked in Spotify', async () => {
+    known = ['device1'];
+    const player = start();
+    const waiting: boolean[] = [];
+    player.listen(s => waiting.push(s.waiting), () => {});
+    await player.play('x', 0);
+    report('x', false, 1000);
+    const release = hold('y');
+    const p = player.play('y', 0);
+    await vi.advanceTimersByTimeAsync(10);
+    await player.pause();
+    report('x', true, 1200);
+    release(); await p;
+    report('z', false); // but this one was picked in Spotify
+    expect(waiting).toEqual([false, true, false]);
+  });
+
+  it('a track called off stays off, even if it is reported loaded before it starts', async () => {
+    known = ['device1'];
+    const player = start();
+    const paused: boolean[] = [];
+    let ended = 0;
+    player.listen(s => paused.push(s.paused), () => ended++);
+    const release = hold('x');
+    const p = player.play('x', 0);
+    await vi.advanceTimersByTimeAsync(10);
+    await player.pause();
+    release(); await p;
+    report('x', true);
+    report('x', false);
+    expect(FakePlayer.made[0].paused).toBe(1);
+    report('x', true, 200);
+    report('x', false, 200); // now it is the user, in a Spotify app
+    expect(FakePlayer.made[0].paused).toBe(1);
+    expect(paused).toEqual([true, true, false]);
+    expect(ended).toBe(0);
+  });
+
+  it('a track called off can be played again, and is not paused then', async () => {
+    known = ['device1'];
+    const player = start();
+    const release = hold('x');
+    const p = player.play('x', 0);
+    await vi.advanceTimersByTimeAsync(10);
+    await player.pause();
+    const again = player.play('x', 0);
+    release(); await Promise.all([p, again]);
+    report('x', false);
+    expect(FakePlayer.made[0].paused).toBe(0);
+  });
+
+  it('losing the device after a play was accepted, but before it started, counts as stopped', async () => {
+    known = ['device1'];
+    const player = start();
+    let stopped = 0;
+    player.listen(() => {}, () => {}, () => stopped++);
+    await player.play('x', 0);
+    FakePlayer.made[0].drop();
+    expect(stopped).toBe(1);
   });
 });

@@ -55,4 +55,20 @@ describe('patient fetch', () => {
     expect(await p).toBe('AbortError');
     expect(asked).toBe(1);
   });
+
+  it('gives up on a try that gets no answer, and tries again', async () => {
+    let tries = 0;
+    vi.stubGlobal('fetch', (_: string, init: RequestInit) => (tries++ ? Promise.resolve(new Response('{}'))
+      : new Promise((_, no) => init.signal!.addEventListener('abort', () => no(init.signal!.reason)))));
+    expect((await run(patientFetch('u', {}, { limits: 0, timeoutMs: 8000 }))).v?.status).toBe(200);
+    expect(tries).toBe(2);
+  });
+
+  it('does not try again once the answer no longer matters', async () => {
+    answers = [502];
+    expect((await run(patientFetch('u', {}, { limits: 0, stop: () => true }))).v?.status).toBe(502);
+    answers = [new TypeError('Load failed')];
+    expect((await run(patientFetch('u', {}, { limits: 0, stop: () => true }))).e).toBeInstanceOf(TypeError);
+    expect(asked).toBe(2);
+  });
 });
