@@ -141,6 +141,21 @@ describe('Mobile', () => {
     expect(el.querySelector('header h1')?.textContent).toBe('Casbah');
   });
 
+  it('starts the playing playlist over when it is chosen again', async () => {
+    const state = TestBed.inject(PlaybackState);
+    await state.startPlaylist('tg2');
+    state.next();
+    await settle();
+    expect(state.current()?.id).toBe(TARGETS[1].trackIds[1]);
+    (el.querySelector('header button[aria-label=Playlists]') as HTMLElement).click();
+    await settle();
+    el.querySelectorAll<HTMLElement>('aside app-playlist-row')[1].click();
+    await settle();
+    expect(state.playingFrom).toBe('tg2');
+    expect(state.current()?.id).toBe(TARGETS[1].trackIds[0]);
+    expect(state.position()).toBe(0);
+  });
+
   it('keeps the play queue in step with the open playlist, with no track table to do it', async () => {
     const state = TestBed.inject(PlaybackState);
     await state.startPlaylist('tg2');

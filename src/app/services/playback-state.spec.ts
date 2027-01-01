@@ -259,15 +259,43 @@ describe('PlaybackState sort', () => {
 });
 
 describe('PlaybackState restore', () => {
-  it('restores the track from a session saved within 30 minutes', () => {
-    const { state } = setup({ track: track('a'), position: 42, playing: false, savedAt: Date.now() - 60_000 });
+  const ago = (ms: number, playing: boolean) =>
+    ({ track: track('a'), position: 42, playing, playlistId: 'p', queueSource: 'p', savedAt: Date.now() - ms });
+  const MINUTE = 60_000;
+
+  it('carries on by itself with a track that was playing within 30 minutes', () => {
+    const { state, plays } = setup(ago(29 * MINUTE, true));
     expect(state.current()?.id).toBe('a');
-    expect(state.position()).toBe(42);
+    expect(plays).toEqual([{ id: 'a', posMs: 42_000 }]);
   });
 
-  it('discards a session older than 30 minutes', () => {
-    const { state } = setup({ track: track('a'), position: 42, playing: false, savedAt: Date.now() - 31 * 60_000 });
-    expect(state.current()).toBeNull();
+  it('after that still has the track where it was left, and plays it from there when asked', () => {
+    const { state, plays } = setup(ago(30 * 24 * 60 * MINUTE, true));
+    expect(state.current()?.id).toBe('a');
+    expect(state.position()).toBe(42);
+    expect(state.playingFrom).toBe('p');
+    expect(state.isPlaying()).toBe(false);
+    expect(plays).toEqual([]);
+    state.toggle();
+    expect(plays).toEqual([{ id: 'a', posMs: 42_000 }]);
+  });
+
+  it('leaves a paused track paused, whatever its age', () => {
+    for (const ms of [MINUTE, 31 * MINUTE]) {
+      const { state, plays } = setup(ago(ms, false));
+      expect(state.position()).toBe(42);
+      expect(plays).toEqual([]);
+      TestBed.resetTestingModule();
+    }
+  });
+
+  it('restores a place saved without a date, or dated in the future, without starting it', () => {
+    for (const savedAt of [undefined, Date.now() + 60 * MINUTE]) {
+      const { state, plays } = setup({ ...ago(0, true), savedAt });
+      expect(state.current()?.id).toBe('a');
+      expect(plays).toEqual([]);
+      TestBed.resetTestingModule();
+    }
   });
 });
 

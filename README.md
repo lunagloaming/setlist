@@ -56,8 +56,8 @@ yourself, add `?mobile` or `?desktop` to the address.
 From top to bottom, the mobile interface has:
 
 - **The current playlist**: its cover, name, track count, running time and owner. **☰** beside it slides in the sidebar,
-  the same one as on the desktop: tap a playlist to play it from its first track, or to carry on if it is the one
-  playing. The button at the right opens the settings.
+  the same one as on the desktop: tap a playlist to play it from its first track. Tap the one playing to start it
+  over. The button at the right opens the settings.
 - **The track's artwork**. Swipe it left for the next track, right for the previous one. Messages appear over it. A
   track you picked in a Spotify app has a grey ring.
 - **The playback buttons**: previous, back 20%, play or pause, forward 20% and next. Hold previous to start the playlist
@@ -225,14 +225,13 @@ Kept in the browser across reloads and visits:
   playlists you can't edit, and your last 7 copies, moves and deletes (for undo);
 - playlists, track details, and BPM, key and mood data, cached so they appear quickly.
 
-If you come back **within 30 minutes**, for example after a reload, Setlist also restores the open playlist, the track you were playing, the position in it, and whether it was playing:
+Setlist also comes back to the open playlist, the track you were playing and the position in it, however long you were away. It remembers one such place, not one for each playlist.
 
-- A track that was **playing** carries on. After a quick reload it continues from where it would have got to;
+- A track that was **playing** carries on by itself if you come back **within 30 minutes**, for example after a reload. After a quick reload it continues from where it would have got to;
   after a longer gap, from where you left it.
 - Browsers often block sound until you've clicked or pressed a key on the page. If so, a message asks you to press
   play, and play picks up from the right spot.
-
-After more than 30 minutes, Setlist starts fresh on your first favourite.
+- After more than 30 minutes, the track waits where you left it until you press play.
 
 ### Messages and problems
 

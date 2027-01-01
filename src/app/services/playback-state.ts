@@ -47,8 +47,11 @@ function loadSort(): SortState | null {
   }
 }
 
-/** Saved state older than this (ms) is discarded: the next visit starts afresh. */
-const SESSION_MAX_AGE = 30 * 60_000;
+/**
+ * A track that was playing starts again by itself if the page comes back within this long (ms). Later
+ * it is still there, where it was left, but waits for play.
+ */
+const RESUME_MAX_AGE = 30 * 60_000;
 /**
  * A playing track that comes back within this long (ms) carries on from where it would have got to
  * meanwhile (a refresh); after a longer gap it picks up where it was left.
@@ -76,9 +79,6 @@ function loadSession(): Session {
   try {
     const v = JSON.parse(localStorage.getItem(SESSION_KEY) ?? '{}');
     if (!v || typeof v !== 'object') return {};
-    // Too old (or from before saves were dated): start afresh.
-    const age = typeof v.savedAt === 'number' ? Date.now() - v.savedAt : NaN;
-    if (!(age >= 0 && age < SESSION_MAX_AGE)) return {};
     const s: Session = {};
     if (typeof v.playlistId === 'string') s.playlistId = v.playlistId;
     const t = v.track;
@@ -88,7 +88,7 @@ function loadSession(): Session {
       if (typeof v.position === 'number') s.position = v.position;
       s.playing = v.playing === true;
     }
-    s.savedAt = v.savedAt;
+    if (typeof v.savedAt === 'number') s.savedAt = v.savedAt;
     return s;
   } catch {
     return {};
@@ -314,8 +314,8 @@ export class PlaybackState {
     if (!s.track) return;
     const track = s.track;
     const elapsed = Date.now() - (s.savedAt ?? 0);
-    const resume = s.playing === true;
-    const catchUp = resume && elapsed >= 0 && elapsed < CATCH_UP_WINDOW;
+    const resume = s.playing === true && elapsed >= 0 && elapsed < RESUME_MAX_AGE;
+    const catchUp = resume && elapsed < CATCH_UP_WINDOW;
     console.debug('[setlist] restoring playback', { playing: s.playing, elapsedMs: elapsed, resume });
     // After a refresh, a playing track carries on from where it would have got to meanwhile.
     const position = (s.position ?? 0) + (catchUp ? Math.floor(elapsed / 1000) : 0);

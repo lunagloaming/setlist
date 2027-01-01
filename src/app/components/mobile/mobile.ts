@@ -98,10 +98,10 @@ export class Mobile {
     if (this.panel() && !e.defaultPrevented) this.close();
   }
 
-  /** A playlist tapped in the sidebar plays (or carries on, if it is the one playing). */
+  /** A playlist tapped in the sidebar plays from its first track, also if it is the one playing: the way to start it over. */
   protected play(id: string): void {
     this.nowPlaying.tapped();
-    void this.state.startPlaylist(id);
+    void this.state.startPlaylist(id, true);
     this.close();
   }
 }
